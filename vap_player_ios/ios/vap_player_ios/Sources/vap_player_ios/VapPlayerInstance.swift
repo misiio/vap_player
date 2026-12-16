@@ -29,6 +29,7 @@ final class VapPlayerInstance: NSObject {
   private let messenger: FlutterBinaryMessenger
   private let flutterApi: VapResourceFlutterApi
   private let enableFrameEvents: Bool
+  private let eventChannel: FlutterEventChannel
   private let eventSink = QueuingEventSink<PlatformVapEvent>()
 
   private var hasResourceDelegate = false
@@ -36,6 +37,7 @@ final class VapPlayerInstance: NSObject {
   private var repeatCount: Int64 = 0
   private var enableOldVersion = false
   private var pendingPlay: PlatformPlayOptions?
+  private var pendingImages: [UUID: (UIImage?, NSError?) -> Void] = [:]
 
   init(
     playerId: Int64,
@@ -48,6 +50,9 @@ final class VapPlayerInstance: NSObject {
     self.flutterApi = flutterApi
     self.enableFrameEvents = options.enableFrameEvents
     self.wrapView = VapWrapView()
+    self.eventChannel = FlutterEventChannel(
+      name: "dev.flutter.pigeon.vap_player_ios.VapEventChannelApi.vapEvents.\(playerId)",
+      binaryMessenger: messenger, codec: messagesPigeonMethodCodec)
     super.init()
 
     wrapView.autoDestoryAfterFinish = false
@@ -67,49 +72,39 @@ final class VapPlayerInstance: NSObject {
       binaryMessenger: messenger, api: self,
       messageChannelSuffix: String(playerId))
 
-    let sink = eventSink
-    final class Handler: VapEventsStreamHandler {
-      let sink: QueuingEventSink<PlatformVapEvent>
-      init(sink: QueuingEventSink<PlatformVapEvent>) { self.sink = sink }
-      override func onListen(
-        withArguments arguments: Any?,
-        sink pigeonSink: PigeonEventSink<PlatformVapEvent>
-      ) {
-        sink.setDelegate(pigeonSink)
-      }
-      override func onCancel(withArguments arguments: Any?) {
-        sink.setDelegate(nil)
-      }
-    }
-    VapEventsStreamHandler.register(
-      with: messenger, instanceName: String(playerId),
-      streamHandler: Handler(sink: sink))
+    eventChannel.setStreamHandler(eventSink)
   }
 
-  func dispose() {
-    pendingPlay = nil
-    let view = wrapView
-    if Thread.isMainThread {
-      view.stopHWDMP4()
-    } else {
-      DispatchQueue.main.async { view.stopHWDMP4() }
+  func dispose(notifyDart: Bool = true) {
+    guard !eventSink.isClosed else { return }
+    eventSink.close(notifyDart: notifyDart) { [eventChannel] in
+      eventChannel.setStreamHandler(nil)
     }
-    eventSink.endOfStream()
     VapPlayerInstanceApiSetup.setUp(
       binaryMessenger: messenger, api: nil,
       messageChannelSuffix: String(playerId))
+
+    pendingPlay = nil
+    wrapView.onDidMoveToWindow = nil
+    let cancelledImages = pendingImages.values
+    pendingImages.removeAll()
+    for finish in cancelledImages {
+      finish(nil, Self.resourceError(-5, "Player disposed"))
+    }
+    wrapView.stopHWDMP4()
   }
 
   private func sendEvent(_ event: PlatformVapEvent) {
     if Thread.isMainThread {
       eventSink.success(event)
     } else {
-      DispatchQueue.main.async { self.eventSink.success(event) }
+      DispatchQueue.main.async { [weak self] in self?.eventSink.success(event) }
     }
   }
 
   private func doPlay(_ options: PlatformPlayOptions) {
-    DispatchQueue.main.async {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.eventSink.isClosed else { return }
       let view = self.wrapView
       // QGVAPWrapView positions its inner VAPView by dividing by the size
       // from the vapc config; for files without one the config model is
@@ -225,7 +220,10 @@ extension VapPlayerInstance: VapPlayerInstanceApi {
 
   func setMute(mute: Bool) throws {
     self.mute = mute
-    DispatchQueue.main.async { self.wrapView.setMute(mute) }
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.eventSink.isClosed else { return }
+      self.wrapView.setMute(mute)
+    }
   }
 
   func setRepeatCount(repeatCount: Int64) throws {
@@ -298,7 +296,7 @@ extension VapPlayerInstance: VAPWrapViewDelegate {
       // and the image can be fetched from Dart.
       return tag
     }
-    guard hasResourceDelegate else { return "" }
+    guard hasResourceDelegate, !eventSink.isClosed else { return "" }
     // This callback is synchronous and, tracing QGVAPConfigManager's sole
     // caller of loadConfigResources, always arrives on the main thread
     // (playHWDMP4 asserts main thread). A DispatchSemaphore wait here
@@ -318,10 +316,10 @@ extension VapPlayerInstance: VAPWrapViewDelegate {
       finished = true
     }
     let deadline = Date().addingTimeInterval(Self.fetchTimeout)
-    while !finished && Date() < deadline {
+    while !finished && !eventSink.isClosed && Date() < deadline {
       RunLoop.current.run(mode: .default, before: deadline)
     }
-    return answer
+    return eventSink.isClosed ? "" : answer
   }
 
   func vapWrapView_loadVapImage(
@@ -329,62 +327,44 @@ extension VapPlayerInstance: VAPWrapViewDelegate {
     context: [AnyHashable: Any],
     completion completionBlock: @escaping VAPImageCompletionBlock
   ) {
-    guard hasResourceDelegate else {
-      completionBlock(
-        nil,
-        NSError(
-          domain: "vap_player_ios", code: -1,
-          userInfo: [NSLocalizedDescriptionKey: "No resource delegate"]),
-        urlStr)
-      return
-    }
-    let done = NSLock()
-    var finished = false
-    func finish(_ image: UIImage?, _ error: NSError?) {
-      done.lock()
-      let alreadyFinished = finished
-      finished = true
-      done.unlock()
-      if !alreadyFinished {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.eventSink.isClosed else {
+        completionBlock(nil, Self.resourceError(-5, "Player disposed"), urlStr)
+        return
+      }
+      guard self.hasResourceDelegate else {
+        completionBlock(nil, Self.resourceError(-1, "No resource delegate"), urlStr)
+        return
+      }
+
+      let requestID = UUID()
+      self.pendingImages[requestID] = { image, error in
         completionBlock(image, error, urlStr)
       }
-    }
-    DispatchQueue.main.async {
-      let resource = PlatformVapResource(
-        id: urlStr, type: .image, tag: urlStr)
       self.flutterApi.resolveImage(
-        playerId: self.playerId, resource: resource
-      ) { result in
+        playerId: self.playerId,
+        resource: PlatformVapResource(id: urlStr, type: .image, tag: urlStr)
+      ) { [weak self] result in
+        guard let finish = self?.pendingImages.removeValue(forKey: requestID) else { return }
         switch result {
         case .success(let data):
-          if let data = data, let image = UIImage(data: data.data) {
+          if let data, let image = UIImage(data: data.data) {
             finish(image, nil)
           } else {
-            finish(
-              nil,
-              NSError(
-                domain: "vap_player_ios", code: -2,
-                userInfo: [
-                  NSLocalizedDescriptionKey: "No image for tag \(urlStr)"
-                ]))
+            finish(nil, Self.resourceError(-2, "No image for tag \(urlStr)"))
           }
         case .failure(let error):
-          finish(
-            nil,
-            NSError(
-              domain: "vap_player_ios", code: -3,
-              userInfo: [
-                NSLocalizedDescriptionKey: error.message ?? "resolveImage failed"
-              ]))
+          finish(nil, Self.resourceError(-3, error.message ?? "resolveImage failed"))
         }
       }
+      DispatchQueue.main.asyncAfter(deadline: .now() + Self.fetchTimeout) { [weak self] in
+        let finish = self?.pendingImages.removeValue(forKey: requestID)
+        finish?(nil, Self.resourceError(-4, "resolveImage timed out"))
+      }
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + Self.fetchTimeout) {
-      finish(
-        nil,
-        NSError(
-          domain: "vap_player_ios", code: -4,
-          userInfo: [NSLocalizedDescriptionKey: "resolveImage timed out"]))
-    }
+  }
+
+  private static func resourceError(_ code: Int, _ message: String) -> NSError {
+    NSError(domain: "vap_player_ios", code: code, userInfo: [NSLocalizedDescriptionKey: message])
   }
 }
