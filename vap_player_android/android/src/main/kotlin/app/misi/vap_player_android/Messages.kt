@@ -914,6 +914,7 @@ val MessagesPigeonMethodCodec = StandardMethodCodec(MessagesPigeonCodec())
 /** Generated interface from Pigeon that represents a handler of messages from Flutter. */
 interface AndroidVapPlayerApi {
   fun initialize()
+  fun decodePackedFrame(path: String): ByteArray
   /** Creates a player rendering into a platform view; returns the player id. */
   fun createForPlatformView(options: PlatformCreationOptions): Long
   /** Creates a player rendering into a Flutter texture; returns its ids. */
@@ -929,6 +930,7 @@ interface AndroidVapPlayerApi {
     @JvmOverloads
     fun setUp(binaryMessenger: BinaryMessenger, api: AndroidVapPlayerApi?, messageChannelSuffix: String = "") {
       val separatedMessageChannelSuffix = if (messageChannelSuffix.isNotEmpty()) ".$messageChannelSuffix" else ""
+      val taskQueue = binaryMessenger.makeBackgroundTaskQueue()
       run {
         val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.vap_player_android.AndroidVapPlayerApi.initialize$separatedMessageChannelSuffix", codec)
         if (api != null) {
@@ -936,6 +938,23 @@ interface AndroidVapPlayerApi {
             val wrapped: List<Any?> = try {
               api.initialize()
               listOf(null)
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.vap_player_android.AndroidVapPlayerApi.decodePackedFrame$separatedMessageChannelSuffix", codec, taskQueue)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val pathArg = args[0] as String
+            val wrapped: List<Any?> = try {
+              listOf(api.decodePackedFrame(pathArg))
             } catch (exception: Throwable) {
               MessagesPigeonUtils.wrapError(exception)
             }

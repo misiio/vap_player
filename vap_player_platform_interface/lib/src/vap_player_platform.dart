@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/widgets.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
@@ -31,6 +33,14 @@ abstract class VapPlayerPlatform extends PlatformInterface {
   /// Initializes the platform implementation, clearing any existing players.
   Future<void> init() {
     throw UnimplementedError('init() has not been implemented.');
+  }
+
+  /// Decodes the first frame of a local video as a PNG in encoded orientation.
+  ///
+  /// The PNG still contains the packed RGB and alpha regions. This operation
+  /// does not require an initialized player.
+  Future<Uint8List> decodePackedFrame(String path) async {
+    throw UnsupportedError('Packed frame decoding is not supported.');
   }
 
   /// Creates a player and returns its id.

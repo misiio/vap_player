@@ -1,5 +1,18 @@
 ## Unreleased
 
+## 2.3.0
+
+- Expose playback readiness, duration, and opt-in final-frame completion.
+- Support a widget fit override and bitmap text for composed VAPX slots.
+- Update active playback and later plays when the repeat count changes.
+- Expose a local file probe for choosing the appropriate VAP renderer.
+
+- Render single-frame VAP and VAPX clips in Flutter. Playback supports
+  frame events, timing and repeats, pause and resume, and VAPX taps.
+- Add `refreshResources()` to update a single-frame clip's VAPX slots
+  without restarting playback.
+- Require version 2.2.0 of the platform interface and platform packages.
+
 ## 2.2.0
 
 - Pass each VAPX slot's size from the `vapc` config to the resource

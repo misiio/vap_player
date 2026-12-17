@@ -5,6 +5,7 @@ export 'package:vap_player_platform_interface/vap_player_platform_interface.dart
         VapConfigReadyEvent,
         VapDestroyedEvent,
         VapErrorEvent,
+        VapErrorKind,
         VapFrameEvent,
         VapResource,
         VapResourceClickEvent,
@@ -14,5 +15,6 @@ export 'package:vap_player_platform_interface/vap_player_platform_interface.dart
         VapStartedEvent,
         VapViewType;
 
-export 'src/vap_player_controller.dart';
+export 'src/vap_metadata.dart' show shouldUseVap;
+export 'src/vap_player_controller.dart' hide VapPlayerViewBinding;
 export 'src/vap_player_widget.dart';

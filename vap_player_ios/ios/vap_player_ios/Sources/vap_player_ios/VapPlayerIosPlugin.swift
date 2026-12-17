@@ -53,6 +53,21 @@ extension VapPlayerIosPlugin: IosVapPlayerApi {
     disposeAllPlayers(notifyDart: true)
   }
 
+  func decodePackedFrame(path: String) throws -> FlutterStandardTypedData {
+    guard !path.isEmpty else {
+      throw PigeonError(
+        code: "invalid_argument", message: "Expected a local video path.", details: nil)
+    }
+
+    do {
+      let png = try autoreleasepool { try PackedFrameDecoder.decode(path: path) }
+      return FlutterStandardTypedData(bytes: png)
+    } catch {
+      throw PigeonError(
+        code: "decode_failed", message: "Could not decode the packed video frame.", details: nil)
+    }
+  }
+
   func create(options: PlatformCreationOptions) throws -> Int64 {
     let playerId = nextPlayerId
     nextPlayerId += 1

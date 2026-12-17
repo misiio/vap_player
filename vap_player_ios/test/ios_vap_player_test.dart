@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vap_player_ios/src/ios_vap_player.dart';
@@ -13,6 +14,26 @@ void main() {
   late _FakeInstanceApi instanceApi;
   late StreamController<PlatformVapEvent> eventController;
   late IosVapPlayer player;
+
+  test('decodes a packed PNG without creating a player', () async {
+    final channel = BasicMessageChannel<Object?>(
+      'dev.flutter.pigeon.vap_player_ios.IosVapPlayerApi.decodePackedFrame',
+      IosVapPlayerApi.pigeonChannelCodec,
+    );
+    final png = Uint8List.fromList(<int>[137, 80, 78, 71, 13, 10, 26, 10]);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockDecodedMessageHandler<Object?>(channel, (
+      Object? message,
+    ) async {
+      expect(message, <Object?>['/tmp/packed.mp4']);
+      return <Object?>[png];
+    });
+    addTearDown(() => messenger.setMockDecodedMessageHandler(channel, null));
+
+    final bytes = await IosVapPlayer().decodePackedFrame('/tmp/packed.mp4');
+    expect(bytes, png);
+  });
 
   setUp(() {
     pluginApi = _FakePluginApi();

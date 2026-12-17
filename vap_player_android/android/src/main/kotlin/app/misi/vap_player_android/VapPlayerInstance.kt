@@ -118,7 +118,7 @@ class VapPlayerInstance(
 
     private fun doPlay(view: IAnimView, options: PlatformPlayOptions) {
         configReadySent = false
-        view.setLoop(toNativeLoop(options.repeatCount))
+        view.setLoop(toNativeLoop(repeatCount))
         view.setMute(options.mute)
         options.fps?.let { view.setFps(it.toInt()) }
         // enableVersion1 is not part of IAnimView, so each implementation

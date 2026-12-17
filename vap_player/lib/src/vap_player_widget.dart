@@ -16,24 +16,39 @@ import 'vap_player_controller.dart';
 /// so the fit is correct from the first rendered frame.
 class VapPlayer extends StatefulWidget {
   /// Creates a player widget for [controller].
-  const VapPlayer(this.controller, {super.key});
+  const VapPlayer(this.controller, {this.fit, super.key});
 
   /// The controller whose animation is displayed.
   final VapPlayerController controller;
+
+  /// The fit to use in place of [VapPlayerOptions.scaleType].
+  ///
+  /// Flutter-composited stills support every [BoxFit]. Native players use
+  /// fill for [BoxFit.fill], cover for [BoxFit.cover], and contain otherwise.
+  final BoxFit? fit;
 
   @override
   State<VapPlayer> createState() => _VapPlayerState();
 }
 
 class _VapPlayerState extends State<VapPlayer> {
-  late int _playerId;
+  int _playerId = kUninitializedPlayerId;
   late Size _size;
+  late bool _singleFrame;
+  Object? _image;
+  var _nativeRendererKey = GlobalKey();
+
+  VapScaleType? get _scaleType => switch (widget.fit) {
+    null => null,
+    BoxFit.fill => VapScaleType.fitXY,
+    BoxFit.cover => VapScaleType.centerCrop,
+    _ => VapScaleType.fitCenter,
+  };
 
   @override
   void initState() {
     super.initState();
-    _playerId = widget.controller.playerId;
-    _size = widget.controller.value.size;
+    _readController();
     widget.controller.addListener(_onControllerUpdate);
   }
 
@@ -42,8 +57,7 @@ class _VapPlayerState extends State<VapPlayer> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onControllerUpdate);
-      _playerId = widget.controller.playerId;
-      _size = widget.controller.value.size;
+      _readController();
       widget.controller.addListener(_onControllerUpdate);
     }
   }
@@ -54,30 +68,55 @@ class _VapPlayerState extends State<VapPlayer> {
     super.dispose();
   }
 
+  void _readController() {
+    final controller = widget.controller;
+    if (_playerId != controller.playerId) {
+      _playerId = controller.playerId;
+      _nativeRendererKey = GlobalKey();
+    }
+    _size = controller.value.size;
+    _singleFrame = controller.usesSingleFrame;
+    _image = controller.singleFrameImage;
+  }
+
   void _onControllerUpdate() {
-    final int newPlayerId = widget.controller.playerId;
-    final Size newSize = widget.controller.value.size;
-    if (newPlayerId != _playerId || newSize != _size) {
-      setState(() {
-        _playerId = newPlayerId;
-        _size = newSize;
-      });
+    final controller = widget.controller;
+    if (controller.playerId != _playerId ||
+        controller.value.size != _size ||
+        controller.usesSingleFrame != _singleFrame ||
+        controller.singleFrameImage != _image) {
+      setState(_readController);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_playerId == kUninitializedPlayerId) {
+    if (_playerId == kUninitializedPlayerId && !_singleFrame) {
       return const SizedBox.expand();
+    }
+    if (widget.fit case final fit? when _singleFrame && !_size.isEmpty) {
+      return FittedBox(
+        fit: fit,
+        clipBehavior: Clip.hardEdge,
+        child: SizedBox.fromSize(
+          size: _size,
+          child: widget.controller.buildSingleFrameView(),
+        ),
+      );
     }
     final VapViewOptions options = VapViewOptions(
       playerId: _playerId,
-      scaleType: widget.controller.options.scaleType,
+      scaleType: _scaleType ?? widget.controller.options.scaleType,
       size: _size,
     );
     return _VapFittedView(
       options: options,
-      child: VapPlayerPlatform.instance.buildViewWithOptions(options),
+      child: _singleFrame
+          ? widget.controller.buildSingleFrameView()
+          : KeyedSubtree(
+              key: _nativeRendererKey,
+              child: VapPlayerPlatform.instance.buildViewWithOptions(options),
+            ),
     );
   }
 }

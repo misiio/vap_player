@@ -4,9 +4,12 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show Size;
 
-import 'package:flutter/foundation.dart' show immutable;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, immutable;
 import 'package:vap_player_platform_interface/vap_player_platform_interface.dart'
     show VapResource;
+
+import 'single_frame.dart';
 
 /// Animation metadata read from a VAP mp4 before playback starts.
 ///
@@ -25,6 +28,7 @@ class VapMetadata {
     required this.isMix,
     required this.hasVapcBox,
     this.slots = const <VapSlot>[],
+    this.singleFrame,
   });
 
   /// Intended display size of the animation.
@@ -48,6 +52,8 @@ class VapMetadata {
 
   /// The VAPX slots the `vapc` config declares, in declaration order.
   final List<VapSlot> slots;
+
+  final SingleFrame? singleFrame;
 
   /// Returns [resource] with its slot's size, or [resource] unchanged when
   /// its slot cannot be identified.
@@ -114,6 +120,185 @@ const int _maxVapcBoxSize = 4 * 1024 * 1024;
 /// `moov` is read into memory to walk its children, so cap it.
 const int _maxMoovBoxSize = 16 * 1024 * 1024;
 
+/// Whether to try VAP playback for [file] on the current platform.
+///
+/// A plain MP4 only qualifies when [enableOldVersion] is set. If the file
+/// cannot be inspected, the player gets a chance to open it. Malformed VAP
+/// layouts handled by the compositor stay on the VAP error path.
+Future<bool> shouldUseVap(File file, {bool enableOldVersion = false}) async {
+  final platform = defaultTargetPlatform;
+  if (platform != TargetPlatform.android && platform != TargetPlatform.iOS) {
+    return false;
+  }
+  try {
+    final input = await file.open();
+    try {
+      return await _probe(
+        input,
+        platform == TargetPlatform.iOS,
+        enableOldVersion,
+      );
+    } finally {
+      await input.close();
+    }
+  } on FileSystemException {
+    return true;
+  }
+}
+
+/// A source that cannot safely be opened by a VAP renderer.
+class VapSourceUnsupported extends UnsupportedError {
+  VapSourceUnsupported(super.message);
+}
+
+/// Inspects a declarative source before creating a native player.
+Future<VapMetadata?> inspectVapFile(
+  File file, {
+  required bool enableOldVersion,
+}) async {
+  final platform = defaultTargetPlatform;
+  if (platform != TargetPlatform.android && platform != TargetPlatform.iOS) {
+    throw VapSourceUnsupported('VAP playback requires Android or iOS');
+  }
+  final input = await file.open();
+  try {
+    VapMetadata? metadata;
+    final accepted = await _probe(
+      input,
+      platform == TargetPlatform.iOS,
+      enableOldVersion,
+      onMetadata: (value) => metadata = value,
+    );
+    if (!accepted) {
+      throw VapSourceUnsupported('Unsupported VAP file: ${file.path}');
+    }
+    return metadata;
+  } finally {
+    await input.close();
+  }
+}
+
+typedef _BoxHeader = ({String type, int size, int headerSize, bool toEnd});
+
+Future<_BoxHeader?> _readBox(
+  RandomAccessFile file,
+  int offset,
+  int remaining,
+) async {
+  await file.setPosition(offset);
+  final header = await file.read(16);
+  if (header.length < _boxHeaderSize) return null;
+  final data = ByteData.sublistView(header);
+  final declared = data.getUint32(0);
+  final headerSize = declared == 1 ? 16 : _boxHeaderSize;
+  final size = switch (declared) {
+    0 => remaining,
+    1 when header.length >= headerSize => data.getUint64(8),
+    _ => declared,
+  };
+  return (
+    type: _boxType(header, 4),
+    size: size,
+    headerSize: headerSize,
+    toEnd: declared == 0,
+  );
+}
+
+Future<bool> _probe(
+  RandomAccessFile file,
+  bool ios,
+  bool legacy, {
+  void Function(VapMetadata?)? onMetadata,
+}) async {
+  final strict = onMetadata != null;
+  final length = await file.length();
+  var hasFtyp = false;
+  var hasConfig = false;
+  int? moovOffset;
+  int? moovSize;
+  var offset = 0;
+  while (offset < length) {
+    final remaining = length - offset;
+    final box = await _readBox(file, offset, remaining);
+    if (box == null) return !strict;
+    // QGVA never advances past a zero-size box, even after a valid vapc.
+    if (box.toEnd && ios) return false;
+    final payloadSize = box.size - box.headerSize;
+    final firstConfig = box.type == 'vapc' && !hasConfig;
+    final unsafeHeader = ios && firstConfig && box.headerSize != _boxHeaderSize;
+    if (payloadSize < 0) return !strict && !unsafeHeader;
+    if (firstConfig &&
+        (!hasFtyp ||
+            box.toEnd ||
+            payloadSize == 0 ||
+            payloadSize > _maxVapcBoxSize)) {
+      return false;
+    }
+    if (box.size > remaining) return !strict && !unsafeHeader;
+    if (box.type == 'ftyp' && payloadSize >= 8) hasFtyp = true;
+    if (strict &&
+        legacy &&
+        box.type == 'moov' &&
+        payloadSize > 0 &&
+        payloadSize <= _maxMoovBoxSize) {
+      moovOffset = offset + box.headerSize;
+      moovSize = payloadSize;
+    }
+    if (firstConfig) {
+      await file.setPosition(offset + box.headerSize);
+      final bytes = await file.read(payloadSize);
+      if (bytes.length != payloadSize) return !strict && !unsafeHeader;
+      final config = _readConfig(bytes);
+      if (config case {'info': final Map<String, Object?> info}) {
+        if (strict) {
+          final metadata = _metadataFromConfig(config, info);
+          if (metadata == null) return false;
+          onMetadata(metadata);
+        }
+        if (_isSingleFrame(info)) return true;
+        if (!_validDimension(info['w']) || !_validDimension(info['h'])) {
+          return false;
+        }
+      } else {
+        return false;
+      }
+      if (!ios) return true;
+      // QGVA assumes an eight-byte header and unpadded JSON.
+      if (unsafeHeader || bytes.last == 0) return false;
+      hasConfig = true;
+    }
+    offset += box.size;
+  }
+  if (!strict || hasConfig) return hasConfig || !hasFtyp || legacy;
+  if (!hasFtyp || !legacy || moovOffset == null) return false;
+  await file.setPosition(moovOffset);
+  final metadata = _metadataFromMoov(await file.read(moovSize!));
+  if (metadata == null) return false;
+  onMetadata(metadata);
+  return true;
+}
+
+bool _isSingleFrame(Map<String, Object?> info) => info['f'] == 1;
+
+bool _validDimension(Object? value) =>
+    value is num && value.isFinite && value >= 1;
+
+Map<String, Object?>? _readConfig(Uint8List bytes) {
+  var end = bytes.length;
+  while (end > 0 && bytes[end - 1] == 0) {
+    end--;
+  }
+  try {
+    final Object? config = jsonDecode(
+      utf8.decode(Uint8List.sublistView(bytes, 0, end)),
+    );
+    if (config is Map<String, Object?>) return config;
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
+
 /// Reads the animation metadata from the VAP mp4 at [path].
 ///
 /// Returns null when the file cannot be read or does not describe a VAP
@@ -141,59 +326,35 @@ Future<VapMetadata?> readVapMetadata(String path) async {
 
 Future<VapMetadata?> _readMetadata(RandomAccessFile file) async {
   final int fileLength = await file.length();
-  Uint8List? vapcPayload;
   Uint8List? moovPayload;
 
   int offset = 0;
-  while (offset + _boxHeaderSize <= fileLength &&
-      (vapcPayload == null || moovPayload == null)) {
-    await file.setPosition(offset);
-    final Uint8List header = await file.read(16);
-    if (header.length < _boxHeaderSize) {
-      break;
-    }
-    final ByteData headerData = ByteData.sublistView(header);
-
-    int headerSize = _boxHeaderSize;
-    int boxSize = headerData.getUint32(0);
-    if (boxSize == 1) {
-      if (header.length < 16) {
-        break;
-      }
-      boxSize = headerData.getUint64(8);
-      headerSize = 16;
-    } else if (boxSize == 0) {
-      // A zero size means the box extends to the end of the file.
-      boxSize = fileLength - offset;
-    }
-    if (boxSize < headerSize) {
-      break;
-    }
+  while (offset < fileLength) {
+    final remaining = fileLength - offset;
+    final box = await _readBox(file, offset, remaining);
+    if (box == null || box.size < box.headerSize) break;
+    final (:type, :headerSize, size: _, toEnd: _) = box;
     // Tolerate a final box whose declared size overruns the file.
-    boxSize = math.min(boxSize, fileLength - offset);
-
-    final String type = _boxType(header, 4);
-    final int payloadSize = boxSize - headerSize;
-    if (type == 'vapc' && payloadSize > 0 && payloadSize <= _maxVapcBoxSize) {
+    final boxSize = math.min(box.size, remaining);
+    final payloadSize = boxSize - headerSize;
+    if (type == 'vapc') {
+      if (payloadSize <= 0 || payloadSize > _maxVapcBoxSize) {
+        return null;
+      }
       await file.setPosition(offset + headerSize);
-      vapcPayload = await file.read(payloadSize);
-    } else if (type == 'moov' &&
-        payloadSize > 0 &&
-        payloadSize <= _maxMoovBoxSize) {
+      return _metadataFromVapc(await file.read(payloadSize));
+    }
+    if (type == 'moov' && payloadSize > 0 && payloadSize <= _maxMoovBoxSize) {
       await file.setPosition(offset + headerSize);
       moovPayload = await file.read(payloadSize);
     }
     offset += boxSize;
   }
 
-  if (vapcPayload != null) {
-    // A v2 file packs its frames at arbitrary offsets described by the vapc
-    // config, so there is nothing to derive if that config cannot be read.
-    return _metadataFromVapc(vapcPayload);
-  }
-  if (moovPayload == null) {
-    return null;
-  }
+  return moovPayload == null ? null : _metadataFromMoov(moovPayload);
+}
+
+VapMetadata? _metadataFromMoov(Uint8List moovPayload) {
   final Size? videoSize = _videoTrackSize(moovPayload);
   if (videoSize == null || videoSize.width < 2 || videoSize.height <= 0) {
     return null;
@@ -232,22 +393,36 @@ VapMetadata? _metadataFromVapc(Uint8List payload) {
   if (info is! Map<String, Object?>) {
     return null;
   }
+  return _metadataFromConfig(decoded, info);
+}
+
+VapMetadata? _metadataFromConfig(
+  Map<String, Object?> decoded,
+  Map<String, Object?> info,
+) {
   final int? width = _asInt(info['w']);
   final int? height = _asInt(info['h']);
-  if (width == null || height == null || width <= 0 || height <= 0) {
+  final SingleFrame? singleFrame = _isSingleFrame(info)
+      ? SingleFrame.fromVapc(decoded, info)
+      : null;
+  final Size size = width != null && height != null && width > 0 && height > 0
+      ? Size(width.toDouble(), height.toDouble())
+      : Size.zero;
+  if (size.isEmpty && singleFrame == null) {
     return null;
   }
   return VapMetadata(
-    size: Size(width.toDouble(), height.toDouble()),
+    size: size,
     videoSize: Size(
-      (_asInt(info['videoW']) ?? width).toDouble(),
-      (_asInt(info['videoH']) ?? height).toDouble(),
+      _asInt(info['videoW'])?.toDouble() ?? size.width,
+      _asInt(info['videoH'])?.toDouble() ?? size.height,
     ),
     frameCount: _asInt(info['f']) ?? 0,
     fps: _asInt(info['fps']) ?? 0,
     isMix: _asInt(info['isVapx']) == 1,
     hasVapcBox: true,
     slots: _slotsFromVapc(decoded['src']),
+    singleFrame: singleFrame,
   );
 }
 
@@ -267,7 +442,7 @@ VapSlot? _slotFromVapc(Map<String, Object?> entry) {
   final Object? tag = entry['srcTag'];
   final int? width = _asInt(entry['w']);
   final int? height = _asInt(entry['h']);
-  if (id == null ||
+  if ((id is! String && id is! num) ||
       tag is! String ||
       width == null ||
       height == null ||
@@ -384,7 +559,7 @@ int? _asInt(Object? value) {
   if (value is int) {
     return value;
   }
-  if (value is double) {
+  if (value is double && value.isFinite) {
     return value.round();
   }
   if (value is String) {

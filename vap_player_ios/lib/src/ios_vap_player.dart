@@ -67,6 +67,11 @@ class IosVapPlayer extends VapPlayerPlatform {
   }
 
   @override
+  Future<Uint8List> decodePackedFrame(String path) {
+    return _api.decodePackedFrame(path);
+  }
+
+  @override
   Future<int> create(VapCreationOptions options) async {
     _ensureResourceApi();
     final int playerId = await _api.create(

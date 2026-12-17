@@ -1,6 +1,6 @@
 import 'vap_resource.dart';
 
-/// An event emitted by a native VAP player.
+/// An event emitted by a VAP player.
 sealed class VapEvent {
   const VapEvent();
 }
@@ -68,12 +68,31 @@ class VapDestroyedEvent extends VapEvent {
   const VapDestroyedEvent();
 }
 
+/// The cause of a playback failure.
+enum VapErrorKind {
+  /// The platform reported a playback error.
+  platform,
+
+  /// The native player could not use the animation format or configuration.
+  unsupported,
+
+  /// A still could not be decoded or composed from its metadata.
+  decode,
+}
+
 /// Playback failed.
 class VapErrorEvent extends VapEvent {
   /// Creates an error event.
-  const VapErrorEvent({required this.code, this.message});
+  const VapErrorEvent({
+    required this.code,
+    this.message,
+    this.kind = VapErrorKind.platform,
+  });
 
-  /// Native error code (see VAP's Constant.REPORT_ERROR_TYPE_*).
+  /// The cause of the failure.
+  final VapErrorKind kind;
+
+  /// Source-specific error code, such as an iOS NSError code or a plugin code.
   final int code;
 
   /// Human-readable error message, if any.

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -63,6 +64,418 @@ void main() {
     );
     return controller;
   }
+
+  VapPlayerController createStill({
+    VapPlayerOptions? options,
+    num fps = 20,
+    bool valid = true,
+    bool mix = false,
+    String slotType = 'img',
+  }) {
+    final dir = Directory.systemTemp.createTempSync('vap_still');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/still.mp4')
+      ..writeAsBytesSync(
+        vapcFixture(
+          jsonEncode({
+            'info': {
+              'f': 1,
+              'w': 2,
+              'h': 2,
+              'videoW': 4,
+              'videoH': 2,
+              'fps': fps,
+              'isVapx': mix ? 1 : 0,
+              'rgbFrame': [0, 0, 2, 2],
+              if (valid) 'aFrame': [2, 0, 2, 2],
+            },
+            if (mix) ...{
+              'src': [
+                {
+                  'srcId': 'photo',
+                  'srcTag': 'photo',
+                  'srcType': slotType,
+                  'w': 2,
+                  'h': 2,
+                },
+              ],
+              'frame': [
+                {
+                  'i': 0,
+                  'obj': [
+                    {
+                      'srcId': 'photo',
+                      'z': 0,
+                      'frame': [0, 0, 1, 2],
+                      'mFrame': [2, 0, 1, 2],
+                      'mt': 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        ),
+      );
+    return VapPlayerController.file(file, options: options);
+  }
+
+  Future<void> playUntilReady(VapPlayerController controller) async {
+    final ready = controller.events.firstWhere(
+      (event) => event is VapStartedEvent || event is VapErrorEvent,
+    );
+    await controller.play();
+    expect(await ready, isA<VapStartedEvent>());
+    expect(controller.value.isReady, isTrue);
+  }
+
+  group('Single-frame VAP', () {
+    test(
+      'headless replay replaces a pending play and reuses extraction',
+      () async {
+        final controller = createStill();
+        final decode = Completer<Uint8List>();
+        fakePlatform.decode = (_) => decode.future;
+        final events = <VapEvent>[];
+        controller.events.listen(events.add);
+        await controller.initialize();
+
+        expect(controller.value.isInitialized, isTrue);
+        expect(controller.value.frameCount, 1);
+        expect(controller.value.canPause, isTrue);
+        expect(fakePlatform.calls, isEmpty);
+        await controller.play();
+        await controller.stop();
+        expect(controller.value.isCompleted, isTrue);
+        final completed = controller.events.firstWhere(
+          (event) => event is VapCompletedEvent || event is VapErrorEvent,
+        );
+        await controller.play();
+        decode.complete(_packedFrame);
+        expect(
+          await completed.timeout(const Duration(seconds: 3)),
+          isA<VapCompletedEvent>(),
+        );
+
+        expect(events.whereType<VapStartedEvent>(), hasLength(1));
+        expect(events.whereType<VapCompletedEvent>(), hasLength(2));
+        expect(events.whereType<VapFrameEvent>(), isEmpty);
+        expect(controller.value.isCompleted, isTrue);
+        await controller.dispose();
+        expect(fakePlatform.calls, ['decodePackedFrame']);
+      },
+    );
+
+    test(
+      'invalid still metadata and failed decode each emit one error',
+      () async {
+        for (final valid in [false, true]) {
+          final controller = createStill(valid: valid);
+          fakePlatform.decode = (_) =>
+              Future.error(StateError('decode failed'));
+          final events = <VapEvent>[];
+          controller.events.listen(events.add);
+          await controller.initialize();
+          final failed = controller.events.firstWhere(
+            (event) => event is VapErrorEvent,
+          );
+          await controller.play();
+          await failed.timeout(const Duration(seconds: 3));
+          await controller.dispose();
+
+          expect(events, hasLength(1));
+          expect(
+            events.single,
+            isA<VapErrorEvent>().having(
+              (event) => event.kind,
+              'kind',
+              VapErrorKind.decode,
+            ),
+          );
+          expect(controller.value.hasError, isTrue);
+        }
+        expect(fakePlatform.calls, ['decodePackedFrame']);
+      },
+    );
+
+    test('dispose suppresses events from an in-flight extraction', () async {
+      final controller = createStill();
+      final decode = Completer<Uint8List>();
+      fakePlatform.decode = (_) => decode.future;
+      final events = <VapEvent>[];
+      controller.events.listen(events.add);
+      await controller.initialize();
+      await controller.play();
+      expect(fakePlatform.calls, ['decodePackedFrame']);
+      await controller.dispose();
+      decode.completeError(StateError('obsolete extract failed'));
+      await Future<void>.delayed(Duration.zero);
+      expect(events, isEmpty);
+    });
+
+    test(
+      'stopping from the start notification preserves event order',
+      () async {
+        final controller = createStill(
+          options: const VapPlayerOptions(enableFrameEvents: true),
+        );
+        controller.addListener(() {
+          if (controller.value.isPlaying) unawaited(controller.stop());
+        });
+        final events = <VapEvent>[];
+        controller.events.listen(events.add);
+        await controller.initialize();
+        final completed = controller.events.firstWhere(
+          (event) => event is VapCompletedEvent,
+        );
+        await controller.play();
+        await completed.timeout(const Duration(seconds: 3));
+        expect(events, [
+          isA<VapConfigReadyEvent>(),
+          isA<VapStartedEvent>(),
+          isA<VapCompletedEvent>(),
+        ]);
+        expect(controller.value.isCompleted, isTrue);
+        await controller.dispose();
+      },
+    );
+
+    test(
+      'reports the precise authored still interval before playback',
+      () async {
+        final controller = createStill(fps: 10.4);
+        expect(controller.duration, isNull);
+        await controller.initialize();
+        expect(controller.duration, const Duration(microseconds: 96154));
+        await controller.dispose();
+      },
+    );
+
+    testWidgets('a finite still completes while its player is offstage', (
+      tester,
+    ) async {
+      final controller = createStill();
+      await tester.runAsync(controller.initialize);
+      await tester.pumpWidget(Offstage(child: VapPlayer(controller)));
+      await tester.runAsync(() async {
+        final completed = controller.events.firstWhere(
+          (event) => event is VapCompletedEvent,
+        );
+        await playUntilReady(controller);
+        await completed.timeout(const Duration(seconds: 3));
+      });
+      expect(controller.value.isCompleted, isTrue);
+      await tester.runAsync(controller.dispose);
+    });
+
+    testWidgets('reveals frame zero before waiting for a visible paint', (
+      tester,
+    ) async {
+      final controller = createStill(
+        options: const VapPlayerOptions(
+          fps: 10,
+          loop: true,
+          enableFrameEvents: true,
+          completeOnLastFrame: true,
+        ),
+      );
+      final events = <VapEvent>[];
+      controller.events.listen(events.add);
+      await tester.runAsync(controller.initialize);
+      expect(controller.duration, const Duration(milliseconds: 100));
+      late StateSetter updateOpacity;
+      var opacity = 0.0;
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) {
+            updateOpacity = setState;
+            return Opacity(opacity: opacity, child: VapPlayer(controller));
+          },
+        ),
+      );
+      await tester.runAsync(() => playUntilReady(controller));
+      await tester.pump();
+
+      expect(controller.value.isPlaying, isTrue);
+      expect(events.whereType<VapFrameEvent>().single.frameIndex, 0);
+      expect(events.whereType<VapCompletedEvent>(), isEmpty);
+
+      await controller.setRepeatCount(0);
+      await tester.pump(const Duration(milliseconds: 50));
+      updateOpacity(() => opacity = 1);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byType(RawImage), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 99));
+      expect(controller.value.isPlaying, isTrue);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(controller.value.isCompleted, isTrue);
+      await tester.pump();
+      expect(find.byType(RawImage), findsNothing);
+      expect(events.whereType<VapCompletedEvent>(), hasLength(1));
+      await tester.runAsync(controller.dispose);
+      expect(fakePlatform.calls, ['decodePackedFrame']);
+      expect(fakePlatform.lastViewOptions, isNull);
+    });
+
+    testWidgets(
+      'holds infinite loops without ticking and honors repeat updates and pause',
+      (tester) async {
+        final controller = createStill(
+          options: const VapPlayerOptions(loop: true, enableFrameEvents: true),
+        );
+        final events = <VapEvent>[];
+        controller.events.listen(events.add);
+        await tester.runAsync(controller.initialize);
+        await tester.pumpWidget(VapPlayer(controller));
+        await tester.runAsync(() => playUntilReady(controller));
+        await tester.pump();
+
+        await tester.pump(const Duration(minutes: 1));
+        expect(events.whereType<VapFrameEvent>(), hasLength(1));
+        expect(controller.value.isPlaying, isTrue);
+        await controller.setRepeatCount(1);
+        await tester.pump(const Duration(milliseconds: 35));
+        await controller.pause();
+        await tester.pump(const Duration(seconds: 1));
+        expect(controller.value.isPlaying, isFalse);
+        expect(controller.value.isCompleted, isFalse);
+        expect(find.byType(RawImage), findsOneWidget);
+
+        await controller.resume();
+        await tester.pump(const Duration(milliseconds: 64));
+        expect(controller.value.isPlaying, isTrue);
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(controller.value.isCompleted, isTrue);
+        expect(events.whereType<VapFrameEvent>(), hasLength(1));
+        expect(events.whereType<VapCompletedEvent>(), hasLength(1));
+        await tester.runAsync(controller.dispose);
+      },
+    );
+
+    testWidgets('fits a still with authored dimensions and keeps its image', (
+      tester,
+    ) async {
+      final controller = createStill(
+        options: const VapPlayerOptions(loop: true),
+      );
+      await tester.runAsync(controller.initialize);
+      Future<void> show(BoxFit fit) => tester.pumpWidget(
+        Center(
+          child: SizedBox(
+            width: 300,
+            height: 200,
+            child: VapPlayer(controller, fit: fit),
+          ),
+        ),
+      );
+
+      await show(BoxFit.fitWidth);
+      await tester.runAsync(() => playUntilReady(controller));
+      await tester.pump();
+      final finder = find.byType(RawImage);
+      final image = tester.widget<RawImage>(finder).image;
+      expect(tester.getSize(finder), const Size(2, 2));
+      expect(tester.getRect(finder).size, const Size(300, 300));
+      expect(
+        tester.widget<FittedBox>(find.byType(FittedBox)).clipBehavior,
+        Clip.hardEdge,
+      );
+
+      await show(BoxFit.contain);
+      expect(tester.getRect(finder).size, const Size(200, 200));
+      expect(tester.widget<RawImage>(finder).image, same(image));
+      expect(fakePlatform.calls, ['decodePackedFrame']);
+      await tester.runAsync(controller.dispose);
+    });
+
+    test('uses a text bitmap when supplied alongside a text resolver', () async {
+      const png =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+      final requested = <VapResource>[];
+      final controller = createStill(
+        mix: true,
+        slotType: 'txt',
+        options: VapPlayerOptions(
+          loop: true,
+          resourceDelegate: VapResourceDelegate(
+            resolveText: (_) async => fail('used plain text'),
+            resolveImage: (_) async => fail('used image callback'),
+            resolveTextImage: (resource) async {
+              requested.add(resource);
+              return base64Decode(png);
+            },
+          ),
+        ),
+      );
+      await controller.initialize();
+      await playUntilReady(controller);
+      expect(requested.single.type, VapResourceType.text);
+      expect(requested.single.width, 2);
+      await controller.dispose();
+    });
+
+    testWidgets('refreshes VAPX while keeping the current deadline and maps taps', (
+      tester,
+    ) async {
+      const red =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+      const blue =
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
+      var slotPng = red;
+      final requested = <VapResource>[];
+      final clicked = <VapResource>[];
+      final events = <VapEvent>[];
+      final controller = createStill(
+        mix: true,
+        options: VapPlayerOptions(
+          viewType: VapViewType.textureView,
+          scaleType: VapScaleType.fitCenter,
+          resourceDelegate: VapResourceDelegate(
+            resolveImage: (resource) async {
+              requested.add(resource);
+              return base64Decode(slotPng);
+            },
+          ),
+          onResourceClick: clicked.add,
+        ),
+      );
+      controller.events.listen(events.add);
+      await tester.runAsync(controller.initialize);
+      await tester.pumpWidget(
+        Center(
+          child: SizedBox(
+            width: 300,
+            height: 200,
+            child: VapPlayer(controller),
+          ),
+        ),
+      );
+      await tester.runAsync(() => playUntilReady(controller));
+      await tester.pump();
+      final image = find.byType(RawImage);
+      final original = tester.widget<RawImage>(image).image;
+      expect(tester.getSize(image), const Size(200, 200));
+      await tester.tapAt(tester.getTopLeft(image) + const Offset(25, 100));
+      await tester.pump(const Duration(milliseconds: 25));
+      expect(clicked.single.tag, 'photo');
+      expect(
+        events.whereType<VapResourceClickEvent>().single.resource,
+        clicked.single,
+      );
+
+      slotPng = blue;
+      await tester.runAsync(controller.refreshResources);
+      await tester.pump();
+      expect(tester.widget<RawImage>(image).image, isNot(same(original)));
+      expect(requested, [clicked.single, clicked.single]);
+      expect(events.whereType<VapStartedEvent>(), hasLength(1));
+      expect(fakePlatform.calls, ['decodePackedFrame']);
+
+      await tester.pump(const Duration(milliseconds: 25));
+      expect(controller.value.isCompleted, isTrue);
+      await tester.runAsync(controller.dispose);
+    });
+  });
 
   group('VapPlayerController', () {
     test('initialize creates a player and subscribes to events', () async {
@@ -176,12 +589,116 @@ void main() {
       fakePlatform.sendEvent(controller.playerId, const VapStartedEvent());
       await Future<void>.delayed(Duration.zero);
       expect(controller.value.isPlaying, true);
+      expect(controller.value.isReady, true);
       expect(controller.value.isCompleted, false);
 
       fakePlatform.sendEvent(controller.playerId, const VapCompletedEvent());
       await Future<void>.delayed(Duration.zero);
       expect(controller.value.isPlaying, false);
       expect(controller.value.isCompleted, true);
+    });
+
+    for (final startsFirst in [true, false]) {
+      test(
+        'uses both the start and visible frame (start first: $startsFirst)',
+        () async {
+          final controller = createFileController(
+            options: const VapPlayerOptions(enableFrameEvents: true),
+          );
+          await controller.initialize();
+          void send(VapEvent event) =>
+              fakePlatform.sendEvent(controller.playerId, event);
+
+          await controller.play();
+          send(const VapFrameEvent(0));
+          await Future<void>.delayed(Duration.zero);
+          expect(controller.value.isReady, isFalse);
+
+          const start = VapStartedEvent();
+          const visible = VapFrameEvent(1);
+          send(startsFirst ? start : visible);
+          await Future<void>.delayed(Duration.zero);
+          expect(controller.value.isReady, isFalse);
+          send(startsFirst ? visible : start);
+          await Future<void>.delayed(Duration.zero);
+          expect(controller.value.isReady, isTrue);
+
+          send(const VapDestroyedEvent());
+          await Future<void>.delayed(Duration.zero);
+          expect(controller.value.isReady, isFalse);
+          await controller.play();
+          send(start);
+          await Future<void>.delayed(Duration.zero);
+          expect(controller.value.isReady, isFalse);
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          expect(controller.value.isReady, isTrue);
+
+          await controller.play();
+          expect(controller.value.isReady, isFalse);
+          await controller.dispose();
+        },
+      );
+    }
+
+    test('completes a ready native one-frame play exactly once', () async {
+      final controller = createFileController(
+        options: const VapPlayerOptions(
+          enableFrameEvents: true,
+          completeOnLastFrame: true,
+          loop: true,
+        ),
+      );
+      final events = <VapEvent>[];
+      controller.events.listen(events.add);
+      await controller.initialize();
+      void send(VapEvent event) =>
+          fakePlatform.sendEvent(controller.playerId, event);
+      await controller.play();
+      expect(fakePlatform.lastPlayOptions?.repeatCount, -1);
+      send(const VapStartedEvent());
+      send(const VapFrameEvent(0));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.value.isReady, isFalse);
+
+      final update = Completer<void>();
+      fakePlatform.onSetRepeatCount = () => update.future;
+      final changingRepeat = controller.setRepeatCount(0);
+      send(const VapFrameEvent(0));
+      await Future<void>.delayed(Duration.zero);
+      update.complete();
+      await changingRepeat;
+      expect(fakePlatform.lastRepeatCount, 0);
+      send(
+        const VapConfigReadyEvent(
+          width: 200,
+          height: 100,
+          videoWidth: 400,
+          videoHeight: 100,
+          frameCount: 1,
+          fps: 24,
+          isMix: false,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.duration, const Duration(milliseconds: 42));
+      expect(controller.value.isReady, isFalse);
+      expect(controller.value.isCompleted, isFalse);
+      send(const VapFrameEvent(0));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.value.isReady, isTrue);
+      expect(controller.value.isCompleted, isTrue);
+      expect(events.whereType<VapCompletedEvent>(), hasLength(1));
+      send(const VapCompletedEvent());
+      send(const VapDestroyedEvent());
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.value.isReady, isFalse);
+      expect(events.whereType<VapCompletedEvent>(), hasLength(1));
+      expect(events.whereType<VapDestroyedEvent>(), hasLength(1));
+
+      await controller.play();
+      expect(fakePlatform.lastPlayOptions?.repeatCount, 0);
+      await controller.refreshResources();
+      await controller.dispose();
     });
 
     test('error event sets errorDescription', () async {
@@ -207,6 +724,8 @@ void main() {
       final VapPlayerController controller = createFileController();
       await controller.initialize();
 
+      final errors = controller.events.where((event) => event is VapErrorEvent);
+      final failure = errors.cast<VapErrorEvent>().first;
       fakePlatform.sendEvent(
         controller.playerId,
         const VapErrorEvent(code: 10005, message: '0x5 parse config fail'),
@@ -217,6 +736,7 @@ void main() {
 
       expect(controller.value.hasError, true);
       expect(controller.value.errorDescription, '0x5 parse config fail');
+      expect((await failure).kind, VapErrorKind.unsupported);
       expect(controller.value.isCompleted, true);
       expect(controller.value.isPlaying, false);
     });
@@ -585,6 +1105,52 @@ void main() {
       await tester.runAsync(controller.dispose);
     });
 
+    testWidgets('changes native fit without recreating the renderer', (
+      tester,
+    ) async {
+      final controller = createFileController();
+      fakePlatform.view = _CountingRenderer();
+      await tester.runAsync(controller.initialize);
+      fakePlatform.sendEvent(
+        controller.playerId,
+        const VapConfigReadyEvent(
+          width: 100,
+          height: 200,
+          videoWidth: 200,
+          videoHeight: 200,
+          frameCount: 3,
+          fps: 20,
+          isMix: false,
+        ),
+      );
+      await tester.pump();
+      Future<void> show(BoxFit fit) => tester.pumpWidget(
+        Center(
+          child: SizedBox(
+            width: 300,
+            height: 200,
+            child: VapPlayer(controller, fit: fit),
+          ),
+        ),
+      );
+      final renderer = find.byType(_CountingRenderer);
+      await show(BoxFit.cover);
+      final original = tester.state(renderer);
+      expect(fakePlatform.lastViewOptions?.scaleType, VapScaleType.centerCrop);
+      expect(tester.getSize(renderer), const Size(300, 600));
+
+      await show(BoxFit.none);
+      expect(fakePlatform.lastViewOptions?.scaleType, VapScaleType.fitCenter);
+      expect(tester.getSize(renderer), const Size(100, 200));
+      expect(tester.state(renderer), same(original));
+
+      await show(BoxFit.fill);
+      expect(fakePlatform.lastViewOptions?.scaleType, VapScaleType.fitXY);
+      expect(tester.getSize(renderer), const Size(300, 200));
+      expect(tester.state(renderer), same(original));
+      await tester.runAsync(controller.dispose);
+    });
+
     testWidgets('resizes the renderer in place when the size arrives', (
       WidgetTester tester,
     ) async {
@@ -667,6 +1233,11 @@ class _CountingRendererState extends State<_CountingRenderer> {
   Widget build(BuildContext context) => const SizedBox.expand();
 }
 
+final _packedFrame = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAGElEQVR4nGNoYGBgaGD4'
+  '//9/Q0MDAzIHAH9VCvuhwPa5AAAAAElFTkSuQmCC',
+);
+
 class FakeVapPlayerPlatform extends VapPlayerPlatform {
   final List<String> calls = <String>[];
   final Map<int, StreamController<VapEvent>> eventControllers =
@@ -675,11 +1246,13 @@ class FakeVapPlayerPlatform extends VapPlayerPlatform {
       <int, VapResourceDelegate?>{};
   final List<int> disposedPlayers = <int>[];
 
+  Future<Uint8List> Function(String path)? decode;
   VapCreationOptions? creationOptions;
   VapPlayOptions? lastPlayOptions;
   VapViewOptions? lastViewOptions;
   bool? lastMute;
   int? lastRepeatCount;
+  Future<void> Function()? onSetRepeatCount;
   bool pauseResumeSupported = false;
   Object? disposeError;
   int nextPlayerId = 1;
@@ -705,6 +1278,12 @@ class FakeVapPlayerPlatform extends VapPlayerPlatform {
     final int playerId = nextPlayerId++;
     eventControllers[playerId] = StreamController<VapEvent>.broadcast();
     return playerId;
+  }
+
+  @override
+  Future<Uint8List> decodePackedFrame(String path) async {
+    calls.add('decodePackedFrame');
+    return decode == null ? _packedFrame : await decode!(path);
   }
 
   @override
@@ -751,6 +1330,7 @@ class FakeVapPlayerPlatform extends VapPlayerPlatform {
   Future<void> setRepeatCount(int playerId, int repeatCount) async {
     calls.add('setRepeatCount');
     lastRepeatCount = repeatCount;
+    await onSetRepeatCount?.call();
   }
 
   @override

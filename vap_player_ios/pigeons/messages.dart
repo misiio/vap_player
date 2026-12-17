@@ -91,6 +91,9 @@ class ResourceClickedEvent extends PlatformVapEvent {
 abstract class IosVapPlayerApi {
   void initialize();
 
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  Uint8List decodePackedFrame(String path);
+
   /// Creates a player; returns the player id.
   int create(PlatformCreationOptions options);
 

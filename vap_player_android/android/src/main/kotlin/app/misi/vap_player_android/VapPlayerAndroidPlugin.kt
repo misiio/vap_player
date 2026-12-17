@@ -48,6 +48,10 @@ class VapPlayerAndroidPlugin : FlutterPlugin, AndroidVapPlayerApi {
         disposeAllPlayers()
     }
 
+    override fun decodePackedFrame(path: String): ByteArray {
+        return PackedFrameDecoder.decode(path)
+    }
+
     override fun createForPlatformView(options: PlatformCreationOptions): Long {
         val binding = requireBinding()
         val playerId = nextPlayerId++

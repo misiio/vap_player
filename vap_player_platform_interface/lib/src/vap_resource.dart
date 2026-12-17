@@ -71,13 +71,22 @@ class VapResource {
 @immutable
 class VapResourceDelegate {
   /// Creates a delegate.
-  const VapResourceDelegate({this.resolveText, this.resolveImage});
+  const VapResourceDelegate({
+    this.resolveText,
+    this.resolveImage,
+    this.resolveTextImage,
+  });
 
   /// Returns the text to render for a [VapResourceType.text] resource,
   /// or null to leave the slot empty.
   final Future<String?> Function(VapResource resource)? resolveText;
 
   /// Returns encoded image bytes (PNG/JPEG) for a [VapResourceType.image]
-  /// resource, or null to leave the slot empty. Bytes are decoded natively.
+  /// resource, or null to leave the slot empty.
   final Future<Uint8List?> Function(VapResource resource)? resolveImage;
+
+  /// Returns encoded image bytes for a Flutter-composited text slot, or
+  /// null to leave it empty. When supplied, this takes precedence over
+  /// [resolveText] for that slot. Native playback still uses [resolveText].
+  final Future<Uint8List?> Function(VapResource resource)? resolveTextImage;
 }

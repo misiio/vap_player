@@ -25,6 +25,15 @@ void main() {
     );
   });
 
+  test('packed frame decoding defaults to unsupported', () async {
+    final platform = _TestVapPlayerPlatform();
+
+    await expectLater(
+      platform.decodePackedFrame('/tmp/packed.mp4'),
+      throwsUnsupportedError,
+    );
+  });
+
   test('VAPX resources have value equality', () {
     const VapResource first = VapResource(
       id: 'avatar',

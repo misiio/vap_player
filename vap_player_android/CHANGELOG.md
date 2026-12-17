@@ -1,5 +1,10 @@
 ## Unreleased
 
+## 2.2.0
+
+- Apply repeat changes made before the native view attaches.
+- Decode the first packed VAP video frame as PNG on a background task queue.
+
 ## 2.1.2
 
 - Add a nullable `onParseConfig` method for compatibility with alternate VAP

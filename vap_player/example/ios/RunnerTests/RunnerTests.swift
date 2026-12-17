@@ -5,6 +5,27 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
+  func testTextReplyFromTimerReturnsBeforeTimeout() {
+    let timer = Timer(timeInterval: 0.005, repeats: false) { _ in }
+    RunLoop.current.add(timer, forMode: .default)
+    let start = ProcessInfo.processInfo.systemUptime
+
+    VapPlayerInstance.waitForTextReply(timeout: 1) { !timer.isValid }
+
+    XCTAssertFalse(timer.isValid)
+    XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 0.5)
+  }
+
+  func testMissingTextReplyStopsAtDeadline() {
+    let start = ProcessInfo.processInfo.systemUptime
+
+    VapPlayerInstance.waitForTextReply(timeout: 0.05) { false }
+
+    let elapsed = ProcessInfo.processInfo.systemUptime - start
+    XCTAssertGreaterThanOrEqual(elapsed, 0.05)
+    XCTAssertLessThan(elapsed, 0.5)
+  }
+
   func testOldVersionCompatibilityError() {
     let error = VapPlayerInstance.oldVersionCompatibilityError(
       hasVapcBox: false,
@@ -27,7 +48,6 @@ class RunnerTests: XCTestCase {
         hasVapcBox: true,
         enableOldVersion: false))
   }
-
   @MainActor
   func testDisposeDropsQueuedPlaybackAndImageCallbacks() async throws {
     let messenger = RecordingMessenger()
@@ -203,6 +223,7 @@ private final class RecordingMessenger: NSObject, FlutterBinaryMessenger {
 
 private final class TestVapRegistrar: NSObject, FlutterPluginRegistrar {
   let messages = RecordingMessenger()
+  @objc let engineIdentifier: Int64 = 0
   var published: NSObject?
   var viewController: UIViewController? { nil }
 

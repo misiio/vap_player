@@ -866,6 +866,25 @@ class AndroidVapPlayerApi {
     ;
   }
 
+  Future<Uint8List> decodePackedFrame(String path) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.vap_player_android.AndroidVapPlayerApi.decodePackedFrame$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[path]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as Uint8List;
+  }
+
   /// Creates a player rendering into a platform view; returns the player id.
   Future<int> createForPlatformView(PlatformCreationOptions options) async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.vap_player_android.AndroidVapPlayerApi.createForPlatformView$pigeonVar_messageChannelSuffix';

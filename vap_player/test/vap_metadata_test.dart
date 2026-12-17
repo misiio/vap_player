@@ -48,6 +48,22 @@ void main() {
     expect(metadata.hasVapcBox, true);
   });
 
+  test('uses the first vapc config with a BOM and trailing padding', () async {
+    final String path = writeFile(<int>[
+      ..._ftyp(),
+      ..._vapc(
+        '\uFEFF{"info":{"f":1,"w":2,"h":2,"fps":25,'
+        '"rgbFrame":[0,0,2,2],"aFrame":[2,0,2,2]}}\u0000',
+      ),
+      ..._vapc('{"info":{"f":3,"w":10,"h":20}}'),
+    ]);
+
+    final VapMetadata? metadata = await readVapMetadata(path);
+
+    expect(metadata!.size, const Size(2, 2));
+    expect(metadata.singleFrame!.duration, const Duration(milliseconds: 40));
+  });
+
   test('reports isVapx as a mix animation', () async {
     final String path = writeFile(<int>[
       ..._ftyp(),
@@ -157,6 +173,13 @@ void main() {
     expect(metadata.hasVapcBox, false);
   });
 
+  test('rejects v1 dimensions without a usable display area', () async {
+    for (final (width, height) in [(1, 1200), (2160, 0)]) {
+      final path = writeFile(legacyVideoFixture(width, height));
+      expect(await readVapMetadata(path), isNull);
+    }
+  });
+
   test('skips non-video tracks when deriving a v1 size', () async {
     final String path = writeFile(<int>[
       ..._ftyp(),
@@ -253,6 +276,12 @@ List<int> _largeBox(String type, int payloadSize) => <int>[
 List<int> _ftyp() => _box('ftyp', <int>[...ascii.encode('isom'), ..._uint32(512)]);
 
 List<int> _vapc(String json) => _box('vapc', utf8.encode(json));
+
+/// A minimal MP4 container with a video track and no VAP configuration.
+List<int> legacyVideoFixture(int width, int height) => [
+  ..._ftyp(),
+  ..._moov(_videoTrak(width, height)),
+];
 
 List<int> _moov(List<int> children) => _box('moov', children);
 
