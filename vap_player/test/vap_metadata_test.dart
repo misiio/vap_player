@@ -94,8 +94,13 @@ void main() {
     final VapMetadata? metadata = await readVapMetadata(path);
 
     expect(
-      metadata!.slots.map((VapSlot slot) => (slot.id, slot.tag, slot.width, slot.height)),
-      <(String, String, int, int)>[('0', 'user_name', 177, 35), ('1', 'user_logo', 110, 116)],
+      metadata!.slots.map(
+        (VapSlot slot) => (slot.id, slot.tag, slot.width, slot.height),
+      ),
+      <(String, String, int, int)>[
+        ('0', 'user_name', 177, 35),
+        ('1', 'user_logo', 110, 116),
+      ],
     );
   });
 
@@ -129,7 +134,9 @@ void main() {
         VapSlot(id: '0', tag: 'user_name', width: 177, height: 35),
       ]);
 
-      final VapResource sized = metadata.withSlotSize(resource('user_name', 'user_name'));
+      final VapResource sized = metadata.withSlotSize(
+        resource('user_name', 'user_name'),
+      );
 
       expect((sized.width, sized.height), (177, 35));
     });
@@ -253,8 +260,12 @@ void main() {
 // Minimal mp4 box fixtures.
 // ---------------------------------------------------------------------------
 
-List<int> _uint32(int value) =>
-    <int>[value >> 24 & 0xFF, value >> 16 & 0xFF, value >> 8 & 0xFF, value & 0xFF];
+List<int> _uint32(int value) => <int>[
+  value >> 24 & 0xFF,
+  value >> 16 & 0xFF,
+  value >> 8 & 0xFF,
+  value & 0xFF,
+];
 
 List<int> _uint16(int value) => <int>[value >> 8 & 0xFF, value & 0xFF];
 
@@ -273,23 +284,41 @@ List<int> _largeBox(String type, int payloadSize) => <int>[
   ...Uint8List(payloadSize),
 ];
 
-List<int> _ftyp() => _box('ftyp', <int>[...ascii.encode('isom'), ..._uint32(512)]);
+List<int> _ftyp() =>
+    _box('ftyp', <int>[...ascii.encode('isom'), ..._uint32(512)]);
 
 List<int> _vapc(String json) => _box('vapc', utf8.encode(json));
 
 /// A minimal MP4 container with a video track and no VAP configuration.
-List<int> legacyVideoFixture(int width, int height) => [
+List<int> legacyVideoFixture(int width, int height, {int? samples}) => [
   ..._ftyp(),
-  ..._moov(_videoTrak(width, height)),
+  ..._moov(_videoTrak(width, height, samples: samples)),
 ];
 
 List<int> _moov(List<int> children) => _box('moov', children);
 
-List<int> _videoTrak(int width, int height) => _box('trak', <int>[
+List<int> _videoTrak(
+  int width,
+  int height, {
+  int? samples,
+}) => _box('trak', <int>[
   ..._box('mdia', <int>[
     ..._hdlr('vide'),
+    if (samples != null)
+      ..._box('mdhd', [...Uint8List(12), ..._uint32(1000), ...Uint8List(8)]),
     ..._box('minf', <int>[
-      ..._box('stbl', <int>[..._stsd(width, height)]),
+      ..._box('stbl', <int>[
+        ..._stsd(width, height),
+        if (samples != null) ...[
+          ..._box('stsz', [..._uint32(0), ..._uint32(1), ..._uint32(samples)]),
+          ..._box('stts', [
+            ..._uint32(0),
+            ..._uint32(1),
+            ..._uint32(samples),
+            ..._uint32(40),
+          ]),
+        ],
+      ]),
     ]),
   ]),
 ]);
@@ -319,11 +348,8 @@ List<int> _hdlr(String handler) => _box('hdlr', <int>[
 ]);
 
 /// version and flags, entry_count, then one visual sample entry.
-List<int> _stsd(int width, int height) => _box('stsd', <int>[
-  ..._uint32(0),
-  ..._uint32(1),
-  ..._avc1(width, height),
-]);
+List<int> _stsd(int width, int height) =>
+    _box('stsd', <int>[..._uint32(0), ..._uint32(1), ..._avc1(width, height)]);
 
 /// reserved, data_reference_index, pre_defined, reserved, pre_defined[3],
 /// width, height, then the remainder of the visual sample entry.

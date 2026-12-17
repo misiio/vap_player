@@ -140,11 +140,13 @@ void main() {
       final red = <Object>[];
       final green = <Object>[];
       final headers = {
-        'X-Marker': 'red',
+        'X-Marker': 'green',
+        'x-marker': 'red',
         'Authorization': 'synthetic-secret',
         'User-Agent': 'vap-source-test',
       };
       final redWidget = network(uri, red, headers: headers);
+      headers.remove('X-Marker');
       headers['X-Marker'] = 'green';
 
       await show(tester, [redWidget]);

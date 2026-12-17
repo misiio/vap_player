@@ -268,7 +268,7 @@ void main() {
     'preflight rejects plain MP4, unless legacy playback is requested',
     (tester) async {
       final plain = File('${directory.path}/plain.mp4')
-        ..writeAsBytesSync(legacyVideoFixture(4, 2));
+        ..writeAsBytesSync(legacyVideoFixture(4, 2, samples: 2));
       final callbacks = <Object>[];
       await mount(tester, plain, callbacks);
       await _until(tester, () => callbacks.isNotEmpty);
@@ -281,6 +281,84 @@ void main() {
       expect(callbacks, isEmpty);
     },
   );
+
+  test(
+    'imperative controller leaves legacy stills on native without opt-in',
+    () async {
+      final file = File('${directory.path}/one-sample.mp4')
+        ..writeAsBytesSync(legacyVideoFixture(4, 2, samples: 1));
+      final controller = VapPlayerController.file(file);
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      expect(controller.playerId, isNot(kUninitializedPlayerId));
+      expect(platform.calls, contains('create'));
+      expect(platform.calls, isNot(contains('decodePackedFrame')));
+    },
+  );
+
+  testWidgets('shows a legacy still before delivering completion', (
+    tester,
+  ) async {
+    final file = File('${directory.path}/one-sample.mp4')
+      ..writeAsBytesSync(legacyVideoFixture(4, 2, samples: 1));
+    platform.decode = (_) async => base64Decode(_packedMix);
+    final events = <Object>[];
+    await mount(tester, file, events, legacy: true);
+    await _until(tester, () => events.isNotEmpty);
+
+    expect(
+      events.single,
+      isA<VapPlaybackInfo>().having(
+        (info) => info.duration,
+        'duration',
+        const Duration(milliseconds: 40),
+      ),
+    );
+    expect(_stillImage(tester), isNotNull);
+    expect(tester.widget<Opacity>(find.byType(Opacity)).opacity, 1);
+    expect(platform.calls, ['decodePackedFrame']);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(events.last, 'completed');
+  });
+
+  testWidgets('loading and failure placeholders stay finite on either axis', (
+    tester,
+  ) async {
+    final file = File('${directory.path}/plain.mp4')
+      ..writeAsBytesSync(legacyVideoFixture(4, 2, samples: 2));
+    for (final horizontal in [true, false]) {
+      final events = <Object>[];
+      final playback = VapPlayback.file(
+        file,
+        key: ValueKey(horizontal),
+        onError: events.add,
+      );
+      await tester.pumpWidget(
+        Center(
+          child: horizontal
+              ? SizedBox(
+                  height: 80,
+                  child: IntrinsicWidth(
+                    child: Row(
+                      textDirection: TextDirection.ltr,
+                      children: [playback],
+                    ),
+                  ),
+                )
+              : SizedBox(
+                  width: 80,
+                  child: IntrinsicHeight(child: Column(children: [playback])),
+                ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      await _until(tester, () => events.isNotEmpty);
+      expect(tester.takeException(), isNull);
+      final size = tester.getSize(find.byType(VapPlayback));
+      expect(size, horizontal ? const Size(0, 80) : const Size(80, 0));
+    }
+  });
 
   testWidgets('legacy opt-in still rejects MP4 with no video track', (
     tester,
