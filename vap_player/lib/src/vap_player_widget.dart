@@ -92,7 +92,7 @@ class _VapPlayerState extends State<VapPlayer> {
   @override
   Widget build(BuildContext context) {
     if (_playerId == kUninitializedPlayerId && !_singleFrame) {
-      return const SizedBox.expand();
+      return const Align();
     }
     if (widget.fit case final fit? when _singleFrame && !_size.isEmpty) {
       return FittedBox(

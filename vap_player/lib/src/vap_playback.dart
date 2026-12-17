@@ -407,7 +407,7 @@ class _VapPlaybackState extends State<VapPlayback> {
 
   @override
   Widget build(BuildContext context) {
-    if (_failure != null) return const SizedBox.expand();
+    if (_failure != null) return const Align();
     return Opacity(
       opacity: _visible
           ? 1

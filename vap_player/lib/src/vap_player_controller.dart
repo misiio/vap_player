@@ -359,7 +359,9 @@ class VapPlayerController extends ValueNotifier<VapPlayerValue> {
       return;
     }
 
-    final frame = metadata?.singleFrame;
+    final frame = metadata?.hasVapcBox == false && !options.enableOldVersion
+        ? null
+        : metadata?.singleFrame;
     if (frame != null) {
       _singleFrame = _SingleFramePlayback(this, frame);
       value = value.copyWith(
@@ -751,7 +753,7 @@ extension VapPlayerViewBinding on VapPlayerController {
     final playback = _singleFrame!;
     final run = playback.run;
     final image = run?.image;
-    if (run == null || image == null) return const SizedBox.expand();
+    if (run == null || image == null) return const Align();
 
     final child = LayoutBuilder(
       builder: (context, constraints) => CustomPaint(

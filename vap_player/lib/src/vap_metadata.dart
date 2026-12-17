@@ -355,13 +355,15 @@ Future<VapMetadata?> _readMetadata(RandomAccessFile file) async {
 }
 
 VapMetadata? _metadataFromMoov(Uint8List moovPayload) {
-  final Size? videoSize = _videoTrackSize(moovPayload);
+  final track = _videoTrack(moovPayload);
+  final videoSize = track?.size;
   if (videoSize == null || videoSize.width < 2 || videoSize.height <= 0) {
     return null;
   }
   // VAP v1 files carry no config. Their frames are split horizontally into
   // two equal halves — alpha on the left, colour on the right — which is what
   // VAP's default video mode assumes on both platforms.
+  final duration = track?.duration;
   return VapMetadata(
     size: Size((videoSize.width / 2).floorToDouble(), videoSize.height),
     videoSize: videoSize,
@@ -369,6 +371,9 @@ VapMetadata? _metadataFromMoov(Uint8List moovPayload) {
     fps: 0,
     isMix: false,
     hasVapcBox: false,
+    singleFrame: duration != null
+        ? SingleFrame.fromLegacy(videoSize, duration)
+        : null,
   );
 }
 
@@ -454,20 +459,31 @@ VapSlot? _slotFromVapc(Map<String, Object?> entry) {
 }
 
 /// Returns the coded size of the first video track described by [moov].
-Size? _videoTrackSize(Uint8List moov) {
+typedef _VideoTrack = ({Size size, Duration? duration});
+
+_VideoTrack? _videoTrack(Uint8List moov) {
+  final fragmented = _childBoxes(
+    moov,
+    0,
+    moov.length,
+  ).any((box) => box.type == 'mvex');
   for (final _Box trak in _childBoxes(moov, 0, moov.length)) {
     if (trak.type != 'trak') {
       continue;
     }
-    final Size? size = _videoSizeInTrak(moov, trak);
-    if (size != null) {
-      return size;
+    final track = _videoTrackInTrak(moov, trak, fragmented: fragmented);
+    if (track != null) {
+      return track;
     }
   }
   return null;
 }
 
-Size? _videoSizeInTrak(Uint8List data, _Box trak) {
+_VideoTrack? _videoTrackInTrak(
+  Uint8List data,
+  _Box trak, {
+  required bool fragmented,
+}) {
   final _Box? mdia = _firstChild(data, trak, 'mdia');
   if (mdia == null) {
     return null;
@@ -497,10 +513,52 @@ Size? _videoSizeInTrak(Uint8List data, _Box trak) {
     final int width = view.getUint16(entry.start + 24);
     final int height = view.getUint16(entry.start + 26);
     if (width > 0 && height > 0) {
-      return Size(width.toDouble(), height.toDouble());
+      return (
+        size: Size(width.toDouble(), height.toDouble()),
+        duration: fragmented ? null : _singleSampleDuration(data, mdia, stbl!),
+      );
     }
   }
   return null;
+}
+
+/// Reads timing only when both sample tables declare exactly one sample.
+Duration? _singleSampleDuration(Uint8List data, _Box mdia, _Box stbl) {
+  final stsz = _firstChild(data, stbl, 'stsz');
+  final stts = _firstChild(data, stbl, 'stts');
+  final mdhd = _firstChild(data, mdia, 'mdhd');
+  if (stsz == null ||
+      stsz.end - stsz.start < 12 ||
+      stts == null ||
+      stts.end - stts.start < 16 ||
+      mdhd == null ||
+      mdhd.start == mdhd.end) {
+    return null;
+  }
+  final view = ByteData.sublistView(data);
+  if (view.getUint32(stsz.start + 8) != 1 ||
+      view.getUint32(stts.start + 4) != 1 ||
+      view.getUint32(stts.start + 8) != 1) {
+    return null;
+  }
+  final sampleSize = view.getUint32(stsz.start + 4);
+  if (sampleSize == 0 &&
+      (stsz.end - stsz.start < 16 || view.getUint32(stsz.start + 12) == 0)) {
+    return null;
+  }
+  final timescaleOffset = switch (data[mdhd.start]) {
+    0 => mdhd.start + 12,
+    1 => mdhd.start + 20,
+    _ => mdhd.end,
+  };
+  if (timescaleOffset + 4 > mdhd.end) return null;
+  final timescale = view.getUint32(timescaleOffset);
+  final ticks = view.getUint32(stts.start + 12);
+  if (timescale == 0 || ticks == 0) return null;
+  return Duration(
+    microseconds:
+        (ticks * Duration.microsecondsPerSecond + timescale - 1) ~/ timescale,
+  );
 }
 
 /// A child box's four-character type and the bounds of its payload.

@@ -20,16 +20,9 @@ class VapNetworkSource {
   static Map<String, List<String>> _normalize(Map<String, String>? headers) {
     final normalized = SplayTreeMap<String, List<String>>();
     headers?.forEach((name, value) {
-      normalized.putIfAbsent(name.toLowerCase(), () => []).add(value);
+      normalized[name.toLowerCase()] = List.unmodifiable([value]);
     });
-    for (final values in normalized.values) {
-      values.sort();
-    }
-    return Map.unmodifiable(
-      normalized.map((name, values) {
-        return MapEntry(name, List<String>.unmodifiable(values));
-      }),
-    );
+    return Map.unmodifiable(normalized);
   }
 }
 

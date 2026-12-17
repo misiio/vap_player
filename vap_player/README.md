@@ -29,8 +29,9 @@ The default fit is `BoxFit.contain`. Set `muted: true` to silence audio.
 Changing `muted` starts a new run with the new setting.
 Set `loop: true` to repeat an animation or hold a still. A loop reports
 readiness once and skips the success callback while repeating. Turning off
-looping lets the animation finish or holds the still for a fresh authored
-frame interval. Turning looping on after completion replays the clip.
+looping lets the active Android animation finish and starts a fresh one-shot
+for native iOS playback. A still stays visible for a fresh authored frame
+interval. Turning looping on after completion replays the clip.
 Mounted iOS loops recover from native view detachment while the widget
 remains mounted.
 Use `allowLegacyVap: true` for a known legacy VAP file without a VAP
@@ -51,7 +52,9 @@ VapPlayback.network(
 ```
 
 Network requests snapshot the supplied headers. Header name casing and map
-order do not affect cache identity. Each URI and header value combination
+order do not affect cache identity when effective values match. If a header
+name appears with different casing, the last supplied value wins. Each URI
+and header value combination
 has its own download, and concurrent requests for that combination share it.
 Use a versioned URI when the bytes at a remote location change.
 

@@ -41,6 +41,22 @@ final class SingleFrame {
     );
   }
 
+  /// Legacy VAP packs alpha on the left and colour on the right.
+  static SingleFrame? fromLegacy(Size videoSize, Duration duration) {
+    final width = videoSize.width / 2;
+    final height = videoSize.height;
+    if (width != width.floorToDouble() || width * height > _maxPixels) {
+      return null;
+    }
+    final bounds = Rect.fromLTWH(0, 0, width, height);
+    return SingleFrame._((
+      bounds: bounds,
+      duration: duration,
+      rgb: bounds.shift(Offset(width, 0)),
+      alpha: bounds,
+    ), const []);
+  }
+
   final _Layout? _layout;
   final List<_Slot> _slots;
 
