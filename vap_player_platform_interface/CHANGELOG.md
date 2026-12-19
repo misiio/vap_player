@@ -4,7 +4,6 @@
 
 - Classify playback errors with `VapErrorKind` and allow bitmap text
   through `VapResourceDelegate.resolveTextImage`.
-
 - Add a platform API for decoding the first packed VAP video frame as PNG.
 
 ## 2.1.0

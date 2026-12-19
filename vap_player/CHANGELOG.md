@@ -2,13 +2,19 @@
 
 ## 2.3.0
 
+- Add `VapPlayback.file`, `VapPlayback.asset`, and `VapPlayback.network`
+  to manage playback and select the renderer automatically.
+- Share concurrent downloads for the same URI and effective headers. When
+  header names differ only in case, the last value wins.
+- Keep placeholders finite when a parent leaves an axis unbounded.
 - Expose playback readiness, duration, and opt-in final-frame completion.
 - Support a widget fit override and bitmap text for composed VAPX slots.
 - Update active playback and later plays when the repeat count changes.
-- Expose a local file probe for choosing the appropriate VAP renderer.
-
+- Add `shouldUseVap` to check local files before choosing a renderer.
 - Render single-frame VAP and VAPX clips in Flutter. Playback supports
   frame events, timing and repeats, pause and resume, and VAPX taps.
+- Display legacy clips with one timed video sample as stills when
+  `allowLegacyVap` is enabled.
 - Add `refreshResources()` to update a single-frame clip's VAPX slots
   without restarting playback.
 - Require version 2.2.0 of the platform interface and platform packages.

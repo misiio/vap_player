@@ -2,6 +2,9 @@
 
 ## 2.2.0
 
+- Close callbacks before player teardown and stop players when the plugin
+  detaches. Hosts that call `FlutterEngine.destroyContext()` should first
+  call `VapPlayerIosPlugin.shutDown()` on the main thread.
 - Restart active playback when the repeat count changes and suppress completion from the previous run.
 - Decode the first packed VAP video frame as PNG on a background task queue.
 
