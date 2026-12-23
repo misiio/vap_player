@@ -1,8 +1,10 @@
 package app.misi.vap_player_android
 
+import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import com.tencent.qgame.animplayer.AnimConfig
+import com.tencent.qgame.animplayer.HardDecoder
 import com.tencent.qgame.animplayer.IRenderListener
 import com.tencent.qgame.animplayer.PointRect
 import com.tencent.qgame.animplayer.RenderConstant
@@ -37,10 +39,17 @@ import java.nio.FloatBuffer
  */
 internal class ProducerRender(
     private val producer: TextureRegistry.SurfaceProducer,
+    private val decoder: HardDecoder?,
 ) : IRenderListener {
 
     companion object {
         private const val TAG = "VapPlayer.ProducerRender"
+
+        // Tencent VAP 2.0.28 owns the input texture and exposes no public accessor.
+        // Resolve once, and retain the original sampling if a future SDK changes it.
+        private val inputTextureField = runCatching {
+            HardDecoder::class.java.getDeclaredField("glTexture").apply { isAccessible = true }
+        }.getOrNull()
     }
 
     // Geometry shared by both program variants (filled without GL calls).
@@ -50,6 +59,10 @@ internal class ProducerRender(
     private var surfaceSizeChanged = false
     private var surfaceWidth = 0
     private var surfaceHeight = 0
+
+    private val textureMatrix = FloatArray(16)
+    private val sampledAlpha = GlFloatArray()
+    private val sampledRgb = GlFloatArray()
 
     private val egl = SurfaceEglHelper()
     private var eglReady = false
@@ -157,8 +170,23 @@ internal class ProducerRender(
         if (yuvMode) {
             drawYuv()
         } else {
-            rgbProgram()?.draw(vertexArray, alphaArray, rgbArray)
+            // HardDecoder calls renderFrame immediately after updateTexImage.
+            // The input texture can be replaced between plays.
+            val texture = decoder?.let { inputTextureField?.get(it) as? SurfaceTexture }
+            if (texture != null) texture.getTransformMatrix(textureMatrix)
+            if (texture != null && hasHorizontalCrop(textureMatrix)) {
+                sampleCrop(alphaArray, sampledAlpha)
+                sampleCrop(rgbArray, sampledRgb)
+                rgbProgram()?.draw(vertexArray, sampledAlpha, sampledRgb)
+            } else {
+                rgbProgram()?.draw(vertexArray, alphaArray, rgbArray)
+            }
         }
+    }
+
+    private fun sampleCrop(source: GlFloatArray, target: GlFloatArray) {
+        mapHorizontalCrop(source.array, target.array, textureMatrix)
+        target.setArray(target.array)
     }
 
     override fun clearFrame() {

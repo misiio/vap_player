@@ -1,5 +1,5 @@
 group = "app.misi.vap_player_android"
-version = "2.1.2"
+version = "2.1.3"
 
 buildscript {
     val kotlinVersion = "2.2.20"
@@ -48,10 +48,12 @@ android {
 
     defaultConfig {
         minSdk = 24
+        consumerProguardFiles("consumer-rules.pro")
     }
 
 }
 
 dependencies {
     implementation("io.github.tencent:vap:2.0.28")
+    testImplementation("junit:junit:4.13.2")
 }

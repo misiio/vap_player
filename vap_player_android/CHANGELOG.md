@@ -1,5 +1,10 @@
 ## Unreleased
 
+## 2.1.3
+
+- Apply the decoder's horizontal crop to both RGB and alpha texture coordinates
+  to avoid right-edge artifacts on padded video buffers.
+
 ## 2.1.2
 
 - Add a nullable `onParseConfig` method for compatibility with alternate VAP
