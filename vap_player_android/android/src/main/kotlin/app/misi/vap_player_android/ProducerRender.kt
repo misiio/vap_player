@@ -1,6 +1,5 @@
 package app.misi.vap_player_android
 
-import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import com.tencent.qgame.animplayer.AnimConfig
@@ -44,12 +43,6 @@ internal class ProducerRender(
 
     companion object {
         private const val TAG = "VapPlayer.ProducerRender"
-
-        // Tencent VAP 2.0.28 owns the input texture and exposes no public accessor.
-        // Resolve once, and retain the original sampling if a future SDK changes it.
-        private val inputTextureField = runCatching {
-            HardDecoder::class.java.getDeclaredField("glTexture").apply { isAccessible = true }
-        }.getOrNull()
     }
 
     // Geometry shared by both program variants (filled without GL calls).
@@ -61,8 +54,8 @@ internal class ProducerRender(
     private var surfaceHeight = 0
 
     private val textureMatrix = FloatArray(16)
-    private val sampledAlpha = GlFloatArray()
-    private val sampledRgb = GlFloatArray()
+    private val croppedAlpha = GlFloatArray()
+    private val croppedRgb = GlFloatArray()
 
     private val egl = SurfaceEglHelper()
     private var eglReady = false
@@ -170,22 +163,30 @@ internal class ProducerRender(
         if (yuvMode) {
             drawYuv()
         } else {
-            // HardDecoder calls renderFrame immediately after updateTexImage.
-            // The input texture can be replaced between plays.
-            val texture = decoder?.let { inputTextureField?.get(it) as? SurfaceTexture }
-            if (texture != null) texture.getTransformMatrix(textureMatrix)
-            if (texture != null && hasHorizontalCrop(textureMatrix)) {
-                sampleCrop(alphaArray, sampledAlpha)
-                sampleCrop(rgbArray, sampledRgb)
-                rgbProgram()?.draw(vertexArray, sampledAlpha, sampledRgb)
+            val crop = currentCrop()
+            if (crop != null) {
+                applyCrop(crop, alphaArray, croppedAlpha)
+                applyCrop(crop, rgbArray, croppedRgb)
+                rgbProgram()?.draw(vertexArray, croppedAlpha, croppedRgb)
             } else {
                 rgbProgram()?.draw(vertexArray, alphaArray, rgbArray)
             }
         }
     }
 
-    private fun sampleCrop(source: GlFloatArray, target: GlFloatArray) {
-        mapHorizontalCrop(source.array, target.array, textureMatrix)
+    /**
+     * The crop of the frame just latched. HardDecoder calls renderFrame right
+     * after updateTexImage, so the transform matrix matches that frame.
+     */
+    private fun currentCrop(): Crop? {
+        val texture = decoder?.inputTexture() ?: return null
+        texture.getTransformMatrix(textureMatrix)
+        return Crop.from(textureMatrix)
+    }
+
+    /** Writes the cropped [source] coordinates into [target] and re-uploads its buffer. */
+    private fun applyCrop(crop: Crop, source: GlFloatArray, target: GlFloatArray) {
+        crop.applyTo(source.array, target.array)
         target.setArray(target.array)
     }
 
