@@ -1,5 +1,11 @@
 ## Unreleased
 
+## 2.3.1
+
+- Fix Android edge artifacts on videos whose decoder pads the frame width or
+  height. VAPX element masks can still be offset on such videos.
+- Require version 2.2.1 of the Android package.
+
 ## 2.3.0
 
 - Add `VapPlayback.file`, `VapPlayback.asset`, and `VapPlayback.network`
