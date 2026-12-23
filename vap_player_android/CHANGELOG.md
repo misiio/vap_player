@@ -1,9 +1,12 @@
 ## Unreleased
 
-## 2.1.3
-
 - Apply the decoder's horizontal crop to both RGB and alpha texture coordinates
   to avoid right-edge artifacts on padded video buffers.
+
+## 2.2.0
+
+- Apply repeat changes made before the native view attaches.
+- Decode the first packed VAP video frame as PNG on a background task queue.
 
 ## 2.1.2
 

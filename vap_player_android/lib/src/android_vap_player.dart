@@ -63,6 +63,11 @@ class AndroidVapPlayer extends VapPlayerPlatform {
   }
 
   @override
+  Future<Uint8List> decodePackedFrame(String path) {
+    return _api.decodePackedFrame(path);
+  }
+
+  @override
   Future<int> create(VapCreationOptions options) async {
     _ensureResourceApi();
     final PlatformCreationOptions pigeonOptions = PlatformCreationOptions(

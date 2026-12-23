@@ -17,6 +17,14 @@ so you do not need to add it to your `pubspec.yaml`.
 However, if you `import` this package to use any of its APIs directly, you
 should add it to your `pubspec.yaml` as usual.
 
+## Embedded Flutter engines
+
+VAP shuts down its native players when Flutter detaches the plugin. If a native
+host explicitly calls `FlutterEngine.destroyContext()`, first retrieve the
+published `VapPlayerIosPlugin` from that engine under the key
+`VapPlayerIosPlugin` and call `shutDown()` on the main thread. This closes VAP's
+channels and stops its players for that engine.
+
 ## iOS dependency managers
 
 The plugin supports both CocoaPods and Flutter's Swift Package Manager

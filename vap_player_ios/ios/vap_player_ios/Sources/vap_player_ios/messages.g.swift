@@ -729,6 +729,7 @@ var messagesPigeonMethodCodec = FlutterStandardMethodCodec(readerWriter: Message
 /// Generated protocol from Pigeon that represents a handler of messages from Flutter.
 protocol IosVapPlayerApi {
   func initialize() throws
+  func decodePackedFrame(path: String) throws -> FlutterStandardTypedData
   /// Creates a player; returns the player id.
   func create(options: PlatformCreationOptions) throws -> Int64
   func dispose(playerId: Int64) throws
@@ -740,6 +741,11 @@ class IosVapPlayerApiSetup {
   /// Sets up an instance of `IosVapPlayerApi` to handle messages through the `binaryMessenger`.
   static func setUp(binaryMessenger: FlutterBinaryMessenger, api: IosVapPlayerApi?, messageChannelSuffix: String = "") {
     let channelSuffix = messageChannelSuffix.count > 0 ? ".\(messageChannelSuffix)" : ""
+    #if os(iOS)
+      let taskQueue = binaryMessenger.makeBackgroundTaskQueue?()
+    #else
+      let taskQueue: FlutterTaskQueue? = nil
+    #endif
     let initializeChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.vap_player_ios.IosVapPlayerApi.initialize\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
     if let api = api {
       initializeChannel.setMessageHandler { _, reply in
@@ -752,6 +758,23 @@ class IosVapPlayerApiSetup {
       }
     } else {
       initializeChannel.setMessageHandler(nil)
+    }
+    let decodePackedFrameChannel = taskQueue == nil
+      ? FlutterBasicMessageChannel(name: "dev.flutter.pigeon.vap_player_ios.IosVapPlayerApi.decodePackedFrame\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+      : FlutterBasicMessageChannel(name: "dev.flutter.pigeon.vap_player_ios.IosVapPlayerApi.decodePackedFrame\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec, taskQueue: taskQueue)
+    if let api = api {
+      decodePackedFrameChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let pathArg = args[0] as! String
+        do {
+          let result = try api.decodePackedFrame(path: pathArg)
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      decodePackedFrameChannel.setMessageHandler(nil)
     }
     /// Creates a player; returns the player id.
     let createChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.vap_player_ios.IosVapPlayerApi.create\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)

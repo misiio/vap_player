@@ -1,5 +1,5 @@
 group = "app.misi.vap_player_android"
-version = "2.1.3"
+version = "2.2.0"
 
 buildscript {
     val kotlinVersion = "2.2.20"

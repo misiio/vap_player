@@ -1,9 +1,8 @@
 import 'dart:io';
-import 'dart:math';
 
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_vap_player/flutter_vap_player.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   runApp(const VapExampleApp());
@@ -31,6 +30,19 @@ class HomePage extends StatelessWidget {
       appBar: AppBar(title: const Text('vap_player example')),
       body: ListView(
         children: <Widget>[
+          ListTile(
+            title: const Text('Play a local file once'),
+            onTap: () => _open(context, const OneShotPlaybackPage()),
+          ),
+          ListTile(
+            title: const Text('Play a bundled asset once'),
+            onTap: () => _open(context, const OneShotPlaybackPage.asset()),
+          ),
+          if (OneShotPlaybackPage.networkUrl != null)
+            ListTile(
+              title: const Text('Play a network source once'),
+              onTap: () => _open(context, const OneShotPlaybackPage.network()),
+            ),
           ListTile(
             title: const Text('Texture mode'),
             subtitle: Text(
@@ -76,6 +88,149 @@ enum DemoSource {
   final String label;
 
   String get assetKey => 'assets/vap/$fileName';
+}
+
+enum _OneShotSource { file, asset, network }
+
+class OneShotPlaybackPage extends StatefulWidget {
+  const OneShotPlaybackPage({super.key}) : _source = _OneShotSource.file;
+  const OneShotPlaybackPage.asset({super.key}) : _source = _OneShotSource.asset;
+  const OneShotPlaybackPage.network({super.key})
+    : _source = _OneShotSource.network;
+
+  static final networkUrl = _exampleNetworkUrl();
+
+  static Uri? _exampleNetworkUrl() {
+    final uri = Uri.tryParse(const String.fromEnvironment('VAP_EXAMPLE_URL'));
+    return uri != null &&
+            uri.hasAuthority &&
+            (uri.scheme == 'https' || uri.scheme == 'http')
+        ? uri
+        : null;
+  }
+
+  final _OneShotSource _source;
+
+  @override
+  State<OneShotPlaybackPage> createState() => _OneShotPlaybackPageState();
+}
+
+class _OneShotPlaybackPageState extends State<OneShotPlaybackPage> {
+  Future<File>? _file;
+  int _playCount = 0;
+  String _status = 'Loading';
+  bool _loop = false;
+  bool _muted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget._source == _OneShotSource.file) _file = _copyDemo();
+  }
+
+  Future<File> _copyDemo() async {
+    final bytes = await rootBundle.load(DemoSource.v2.assetKey);
+    final directory = await Directory.systemTemp.createTemp('vap-example-');
+    try {
+      return await File('${directory.path}/test2.mp4').writeAsBytes(
+        bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+      );
+    } catch (_) {
+      await directory.delete(recursive: true);
+      rethrow;
+    }
+  }
+
+  @override
+  void dispose() {
+    _file?.then<void>(
+      (file) async => file.parent.delete(recursive: true),
+      onError: (Object _, StackTrace _) {},
+    );
+    super.dispose();
+  }
+
+  void _ready(VapPlaybackInfo info) => setState(() => _status = 'Playing');
+
+  void _completed() => setState(() => _status = 'Completed');
+
+  void _failed(VapPlaybackFailure failure) =>
+      setState(() => _status = 'Failed (${failure.kind.name})');
+
+  @override
+  Widget build(BuildContext context) {
+    final key = ValueKey(_playCount);
+    final playback = switch (widget._source) {
+      _OneShotSource.file => FutureBuilder<File>(
+        future: _file,
+        builder: (context, snapshot) {
+          final file = snapshot.data;
+          if (file == null) {
+            return Center(child: Text(snapshot.error?.toString() ?? _status));
+          }
+          return VapPlayback.file(
+            file,
+            key: key,
+            loop: _loop,
+            muted: _muted,
+            onReady: _ready,
+            onCompleted: _completed,
+            onError: _failed,
+          );
+        },
+      ),
+      _OneShotSource.asset => VapPlayback.asset(
+        DemoSource.v2.assetKey,
+        key: key,
+        loop: _loop,
+        muted: _muted,
+        onReady: _ready,
+        onCompleted: _completed,
+        onError: _failed,
+      ),
+      _OneShotSource.network => VapPlayback.network(
+        OneShotPlaybackPage.networkUrl!,
+        key: key,
+        loop: _loop,
+        muted: _muted,
+        onReady: _ready,
+        onCompleted: _completed,
+        onError: _failed,
+      ),
+    };
+    return Scaffold(
+      appBar: AppBar(title: Text('VAP playback (${widget._source.name})')),
+      body: Column(
+        children: [
+          Expanded(child: playback),
+          Text(_status),
+          SwitchListTile(
+            title: const Text('Loop'),
+            value: _loop,
+            onChanged: (value) => setState(() {
+              if (value && _status == 'Completed') _status = 'Loading';
+              _loop = value;
+            }),
+          ),
+          SwitchListTile(
+            title: const Text('Mute'),
+            value: _muted,
+            onChanged: (value) => setState(() {
+              _muted = value;
+              _status = 'Loading';
+            }),
+          ),
+          TextButton(
+            onPressed: () => setState(() {
+              _playCount++;
+              _status = 'Loading';
+            }),
+            child: const Text('Replay'),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class PlayerPage extends StatefulWidget {
@@ -278,69 +433,20 @@ class VapxPage extends StatefulWidget {
 }
 
 class _VapxPageState extends State<VapxPage> {
-  VapPlayerController? _controller;
-  bool _useFirstHead = true;
+  var _recipient = 1;
+  var _replay = 0;
+  late VapResourceDelegate _resources = _delegateFor(_recipient);
 
-  @override
-  void initState() {
-    super.initState();
-    _createController();
-  }
-
-  Future<void> _createController() async {
-    final VapPlayerController controller = VapPlayerController.asset(
-      'assets/vap/vapx.mp4',
-      options: VapPlayerOptions(
-        repeatCount: -1,
-        scaleType: VapScaleType.fitXY,
-        resourceDelegate: VapResourceDelegate(
-          resolveText: (VapResource resource) async {
-            // Any non-empty tag in this demo animation gets text content.
-            return 'Congrats to No.${1000 + Random().nextInt(8999)} for winning the Grand Prize!';
-          },
-          resolveImage: (VapResource resource) async {
-            final String asset = _useFirstHead
-                ? 'assets/img/head1.png'
-                : 'assets/img/head2.png';
-            _useFirstHead = !_useFirstHead;
-            final ByteData data = await rootBundle.load(asset);
-            return data.buffer.asUint8List(
-              data.offsetInBytes,
-              data.lengthInBytes,
-            );
-          },
-        ),
-        onResourceClick: (VapResource resource) {
-          if (!mounted) {
-            return;
-          }
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Tapped resource: ${resource.tag}')),
-          );
-        },
-      ),
-    );
-    setState(() {
-      _controller = controller;
-    });
-    await controller.initialize();
-    if (!mounted) {
-      await controller.dispose();
-      return;
-    }
-    setState(() {});
-    await controller.play();
-  }
-
-  @override
-  void dispose() {
-    _controller?.dispose();
-    super.dispose();
-  }
+  VapResourceDelegate _delegateFor(int recipient) => VapResourceDelegate(
+    resolveText: (_) async => 'Congrats to No.$recipient for winning!',
+    resolveImage: (_) async {
+      final data = await rootBundle.load('assets/img/head$recipient.png');
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    },
+  );
 
   @override
   Widget build(BuildContext context) {
-    final VapPlayerController? controller = _controller;
     return Scaffold(
       appBar: AppBar(title: const Text('VAPX (mix resources)')),
       body: DecoratedBox(
@@ -351,9 +457,38 @@ class _VapxPageState extends State<VapxPage> {
             colors: <Color>[Color(0xFF2C003E), Color(0xFF8E2DE2)],
           ),
         ),
-        child: controller == null || !controller.value.isInitialized
-            ? const Center(child: CircularProgressIndicator())
-            : VapPlayer(controller),
+        child: Column(
+          children: [
+            Expanded(
+              child: VapPlayback.asset(
+                'assets/vap/vapx.mp4',
+                key: ValueKey(_replay),
+                loop: true,
+                resources: _resources,
+              ),
+            ),
+            SafeArea(
+              top: false,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  FilledButton(
+                    onPressed: () => setState(() {
+                      _recipient = 3 - _recipient;
+                      _resources = _delegateFor(_recipient);
+                    }),
+                    child: Text('Use recipient ${3 - _recipient}'),
+                  ),
+                  const SizedBox(width: 12),
+                  FilledButton(
+                    onPressed: () => setState(() => _replay++),
+                    child: const Text('Replay'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

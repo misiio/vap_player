@@ -116,6 +116,9 @@ class ResourceClickedEvent extends PlatformVapEvent {
 abstract class AndroidVapPlayerApi {
   void initialize();
 
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  Uint8List decodePackedFrame(String path);
+
   /// Creates a player rendering into a platform view; returns the player id.
   int createForPlatformView(PlatformCreationOptions options);
 

@@ -1,6 +1,6 @@
 name: vap_player_ios
 description: iOS implementation of flutter_vap_player.
-version: 2.1.0
+version: 2.2.0
 homepage: https://github.com/misiio/vap_player
 repository: https://github.com/misiio/vap_player/tree/master/vap_player_ios
 
@@ -12,7 +12,7 @@ dependencies:
   flutter:
     sdk: flutter
   meta: ^1.17.0
-  vap_player_platform_interface: ^2.0.0
+  vap_player_platform_interface: ^2.2.0
 
 dev_dependencies:
   flutter_test:
