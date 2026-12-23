@@ -1,5 +1,12 @@
 ## Unreleased
 
+## 2.2.1
+
+- Crop padded decoder frames to their visible region, in width and height,
+  for both RGB and alpha, to avoid edge artifacts on padded video buffers.
+- Known limitation: VAPX element masks are still sampled from the padded
+  frame, so they can be offset on padded video.
+
 ## 2.2.0
 
 - Apply repeat changes made before the native view attaches.

@@ -126,7 +126,7 @@ class TextureAnimView(
             fps = player.fps
         }.also { player.decoder = it }
         if (decoder.render == null) {
-            decoder.render = ProducerRender(producer).also { producerRender = it }
+            decoder.render = ProducerRender(producer, decoder as? HardDecoder).also { producerRender = it }
         }
     }
 

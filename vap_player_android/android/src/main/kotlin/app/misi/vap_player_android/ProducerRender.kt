@@ -3,6 +3,7 @@ package app.misi.vap_player_android
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import com.tencent.qgame.animplayer.AnimConfig
+import com.tencent.qgame.animplayer.HardDecoder
 import com.tencent.qgame.animplayer.IRenderListener
 import com.tencent.qgame.animplayer.PointRect
 import com.tencent.qgame.animplayer.RenderConstant
@@ -37,6 +38,7 @@ import java.nio.FloatBuffer
  */
 internal class ProducerRender(
     private val producer: TextureRegistry.SurfaceProducer,
+    private val decoder: HardDecoder?,
 ) : IRenderListener {
 
     companion object {
@@ -50,6 +52,10 @@ internal class ProducerRender(
     private var surfaceSizeChanged = false
     private var surfaceWidth = 0
     private var surfaceHeight = 0
+
+    private val textureMatrix = FloatArray(16)
+    private val croppedAlpha = GlFloatArray()
+    private val croppedRgb = GlFloatArray()
 
     private val egl = SurfaceEglHelper()
     private var eglReady = false
@@ -157,8 +163,31 @@ internal class ProducerRender(
         if (yuvMode) {
             drawYuv()
         } else {
-            rgbProgram()?.draw(vertexArray, alphaArray, rgbArray)
+            val crop = currentCrop()
+            if (crop != null) {
+                applyCrop(crop, alphaArray, croppedAlpha)
+                applyCrop(crop, rgbArray, croppedRgb)
+                rgbProgram()?.draw(vertexArray, croppedAlpha, croppedRgb)
+            } else {
+                rgbProgram()?.draw(vertexArray, alphaArray, rgbArray)
+            }
         }
+    }
+
+    /**
+     * The crop of the frame just latched. HardDecoder calls renderFrame right
+     * after updateTexImage, so the transform matrix matches that frame.
+     */
+    private fun currentCrop(): Crop? {
+        val texture = decoder?.inputTexture() ?: return null
+        texture.getTransformMatrix(textureMatrix)
+        return Crop.from(textureMatrix)
+    }
+
+    /** Writes the cropped [source] coordinates into [target] and re-uploads its buffer. */
+    private fun applyCrop(crop: Crop, source: GlFloatArray, target: GlFloatArray) {
+        crop.applyTo(source.array, target.array)
+        target.setArray(target.array)
     }
 
     override fun clearFrame() {
