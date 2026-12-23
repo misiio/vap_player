@@ -1,7 +1,9 @@
 ## Unreleased
 
-- Apply the decoder's horizontal crop to both RGB and alpha texture coordinates
-  to avoid right-edge artifacts on padded video buffers.
+- Crop padded decoder frames to their visible region, in width and height,
+  for both RGB and alpha, to avoid edge artifacts on padded video buffers.
+- Known limitation: VAPX element masks are still sampled from the padded
+  frame, so they can be offset on padded video.
 
 ## 2.2.0
 
